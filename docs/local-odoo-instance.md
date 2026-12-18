@@ -29,11 +29,14 @@ sudo apt-get install -y postgresql libpq-dev libldap2-dev libsasl2-dev
 Give your user account permission to create databases:
 
 ```bash
-sudo -u postgres createuser --superuser "$USER"
+sudo -u postgres createuser --createdb "$USER"
 ```
 
 > [!TIP]
 > If you see `role "<your-name>" already exists`, this step was already done. Continue to the next step.
+
+> [!IMPORTANT]
+> Don't give your account superuser rights (`--superuser`). Odoo saas-20.1 and later refuse to start with a superuser account. If you followed an older version of this guide, see [Odoo cannot run with superuser role](#odoo-cannot-run-with-superuser-role).
 
 ### 2. Download the Odoo code
 
@@ -164,6 +167,18 @@ PostgreSQL isn't running. Start it, then start Odoo again:
 ```bash
 sudo systemctl start postgresql
 ```
+
+### `Odoo cannot run with superuser role`
+
+Your PostgreSQL account has superuser rights, and Odoo saas-20.1 and later refuse to start with them. Older versions of this guide gave every account these rights.
+
+Remove them, but keep the right to create databases:
+
+```bash
+sudo -u postgres psql -d postgres -c "ALTER ROLE \"$USER\" WITH NOSUPERUSER CREATEDB"
+```
+
+Then start Odoo again. Your databases and their data are kept, and older versions such as 20.0 keep working.
 
 ### `git pull` fails
 
