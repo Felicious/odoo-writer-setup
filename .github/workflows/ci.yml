@@ -23,7 +23,8 @@ jobs:
             ca-certificates \
             shellcheck \
             imagemagick \
-            pngquant
+            pngquant \
+            python3
 
       - name: Checkout
         uses: actions/checkout@v6
