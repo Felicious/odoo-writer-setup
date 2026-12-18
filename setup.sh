@@ -133,6 +133,49 @@ setup_odoo_addresses() {
     echo "${GREEN}Odoo addresses ready${RST}"
 }
 
+# The Odoo dashboard (http://odoo.localhost) runs as a systemd user service: it starts when you
+# log in and restarts if it fails. KillMode=process: stopping or restarting the dashboard leaves
+# the Odoo versions it started running.
+DASHBOARD_SERVICE_DIR="${DASHBOARD_SERVICE_DIR:-$HOME/.config/systemd/user}"
+
+dashboard_service_unit() {
+    cat <<EOF
+# Written by odoo-writer-setup/setup.sh. Run setup.sh again to update it.
+[Unit]
+Description=Odoo dashboard (http://odoo.localhost)
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 -I $SCRIPT_DIR/scripts/odoo-dashboard/dashboard.py
+WorkingDirectory=%h
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+Restart=on-failure
+RestartSec=5
+KillMode=process
+
+[Install]
+WantedBy=default.target
+EOF
+}
+
+install_dashboard_service() {
+    if [ "${SKIP_DASHBOARD_SERVICE:-0}" = "1" ]; then
+        echo "${SUBTEXT}Skipping the Odoo dashboard service${RST}"
+        return 0
+    fi
+    if ! command -v systemctl &> /dev/null || ! systemctl --user show-environment &> /dev/null; then
+        echo "${PEACH}No systemd user session: start the Odoo dashboard by hand with python3 $SCRIPT_DIR/scripts/odoo-dashboard/dashboard.py${RST}"
+        return 0
+    fi
+    mkdir -p "$DASHBOARD_SERVICE_DIR"
+    dashboard_service_unit > "$DASHBOARD_SERVICE_DIR/odoo-dashboard.service"
+    systemctl --user daemon-reload
+    systemctl --user enable --quiet odoo-dashboard.service
+    # Restart, so that a git pull takes effect. Running Odoo versions keep running.
+    systemctl --user restart odoo-dashboard.service
+    echo "${GREEN}Odoo dashboard running at http://odoo.localhost${RST}"
+}
+
 install_uv() {
     if command -v uv &> /dev/null; then
         echo "${GREEN}uv already installed${RST}"
@@ -372,6 +415,7 @@ main() {
     clone_or_update_repos
     install_hook
     install_optimize_images_script
+    install_dashboard_service
     verify_installation
 }
 

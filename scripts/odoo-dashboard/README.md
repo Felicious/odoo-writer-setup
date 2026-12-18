@@ -21,11 +21,21 @@ the first time you run `instances.py`.
 
 ## Dashboard
 
+Open http://odoo.localhost. The dashboard starts by itself when you log in: `setup.sh` installs it
+as a background service (`odoo-dashboard`). It uses almost no memory or CPU. The Odoo versions only
+start when you click **Start**, and stay running until you click **Stop**, restart the laptop or
+log out. Locking the screen or putting the laptop to sleep doesn't stop them.
+
+If the page doesn't load:
+
 ```bash
-python3 ~/Documents/odoo/odoo-writer-setup/scripts/odoo-dashboard/dashboard.py
+systemctl --user status odoo-dashboard     # is it running?
+journalctl --user -u odoo-dashboard -n 50  # its last messages
+systemctl --user restart odoo-dashboard    # running Odoo versions keep running
 ```
 
-Then open http://odoo.localhost. Each version has **Start**, **Stop** and **Open**. **Open** goes
+Without the service (for example on a laptop without systemd), start it by hand and keep the
+terminal open: `python3 ~/Documents/odoo/odoo-writer-setup/scripts/odoo-dashboard/dashboard.py`. Each version has **Start**, **Stop** and **Open**. **Open** goes
 straight to the Odoo home screen, logged in as admin. The link holds a secret code that changes
 each time the version starts, so no other website can use it. Opened any other way, such as
 http://odoo19.localhost, Odoo shows its usual login page (admin, admin).
@@ -70,8 +80,6 @@ automatic snapshot is kept.
 If the code changed since a snapshot was saved, Restore also updates the database to the new
 code (`-u all`). Records you created and changes to demo data are kept.
 
-Keep the terminal open while you use the dashboard, and press `Ctrl+C` to close it. Odoo versions
-that are running keep running.
 
 The dashboard only answers on this laptop, and only its own page can start or stop a version.
 
@@ -122,6 +130,8 @@ to install apps, or `--no-demo` to skip demo data.
 
 ## Tests
 
+The unit tests use a fake Odoo and run in CI:
+
 ```bash
 python3 test/odoo-dashboard/test_instances.py
 python3 test/odoo-dashboard/test_odoo_versions.py
@@ -129,3 +139,12 @@ python3 test/odoo-dashboard/test_dashboard.py
 ```
 
 They use a fake Odoo and a fake PostgreSQL, so they need no network and run in seconds.
+
+The smoke test uses the real Odoo versions on your laptop, and catches what changes between Odoo
+versions and in the browser. Run it after changing these scripts, and after adding a version:
+
+```bash
+python3 test/odoo-dashboard/smoke_test.py            # changes nothing
+python3 test/odoo-dashboard/smoke_test.py --browser  # also clicks through the page (Playwright)
+python3 test/odoo-dashboard/smoke_test.py --destructive 19.0  # also Snapshot, Reset and Restore
+```

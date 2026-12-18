@@ -386,3 +386,22 @@ EOF
     run caddyfile_is_replaceable
     assert_failure
 }
+
+# --- Odoo dashboard service ---
+
+@test "dashboard_service_unit runs dashboard.py and keeps Odoo running when it stops" {
+    source "$PROJECT_ROOT/setup.sh"
+    run dashboard_service_unit
+    assert_success
+    assert_output --partial "ExecStart=/usr/bin/python3 -I $PROJECT_ROOT/scripts/odoo-dashboard/dashboard.py"
+    assert_output --partial "KillMode=process"
+    assert_output --partial "Restart=on-failure"
+    assert_output --partial "WantedBy=default.target"
+}
+
+@test "install_dashboard_service is skipped in tests" {
+    source "$PROJECT_ROOT/setup.sh"
+    run install_dashboard_service
+    assert_success
+    assert_output --partial "Skipping the Odoo dashboard service"
+}

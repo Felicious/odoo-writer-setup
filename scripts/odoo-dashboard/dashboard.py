@@ -286,7 +286,8 @@ def main():
     except Stop as error:
         sys.exit(f'ERROR: {error}')
     if instances.port_in_use(port):
-        sys.exit(f'ERROR: port {port} is already used. Is the dashboard already running?')
+        sys.exit(f'ERROR: port {port} is already used. The dashboard probably runs already: open '
+                 'http://odoo.localhost. (Restart it with: systemctl --user restart odoo-dashboard)')
     server = ThreadingHTTPServer(('127.0.0.1', port), make_handler(dashboard, port))
     threading.Thread(target=dashboard.check_new_versions_daily, daemon=True).start()
     print(f'Odoo dashboard: http://odoo.localhost (or http://127.0.0.1:{port})', flush=True)
