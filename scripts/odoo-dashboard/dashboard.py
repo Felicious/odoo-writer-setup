@@ -50,6 +50,7 @@ def names(params):
 # Each action: what it does, and the message shown when it worked.
 ACTIONS = {
     'install': (lambda inst, p: inst.install(inst.apps, inst.demo), 'Installed.'),
+    'update': (lambda inst, p: inst.update(), 'Updated to the latest code.'),
     'archive': (lambda inst, p: inst.archive(), None),
     'unarchive': (lambda inst, p: inst.unarchive(), 'Unarchived. Install it to use it.'),
     'start': (lambda inst, p: inst.start(), None),
@@ -120,7 +121,13 @@ class Dashboard:
                          'open_urls': self.open_urls(inst) if state == 'running' else {},
                          'state': state, 'busy': busy, 'error': error, 'done': done,
                          'log': str(inst.log_file), 'apps': inst.apps})
-        return {'versions': rows}
+        config = self.config()
+        tests = instances.list_tests(self.workspace)
+        with self.lock:
+            for test in tests:
+                test['busy'] = self.busy.get(test['id'])
+                test['error'] = self.errors.get(test['id'])
+        return {'versions': rows, 'tests': tests, 'test_apps': config.get('test_apps')}
 
     def add_version(self, version):
         instances.add_version(self.workspace, version)
@@ -143,6 +150,57 @@ class Dashboard:
         while True:
             self.check_new_versions()
             time.sleep(CHECK_NEW_EVERY)
+
+    def stop_test(self, test_id):
+        """Stop and delete a quick test in the background."""
+        with self.lock:
+            if test_id in self.busy:
+                return f'{test_id} is busy.'
+            self.busy[test_id] = 'stop'
+
+        def stop():
+            try:
+                instances.stop_test(self.workspace, test_id)
+            except Stop as error:
+                with self.lock:
+                    self.errors[test_id] = str(error)
+            finally:
+                with self.lock:
+                    self.busy.pop(test_id, None)
+        threading.Thread(target=stop, daemon=True).start()
+        return None
+
+    def set_test_apps(self, apps):
+        """Save the apps of the quick test templates, and rebuild the templates that exist."""
+        apps = instances.set_test_apps(self.workspace, apps)
+
+        def rebuild():
+            for entry in self.config()['versions']:
+                inst = instances.Instance(self.workspace, entry)
+                if entry.get('archived') or not inst.template().is_managed():
+                    continue  # no template yet: the first quick test builds it
+                with self.lock:
+                    if inst.version in self.busy:
+                        continue
+                    self.busy[inst.version] = 'template'
+                try:
+                    instances.build_template(inst, apps)
+                except Stop as error:
+                    with self.lock:
+                        self.errors[inst.version] = f'Rebuilding the quick test template failed: {error}'
+                finally:
+                    with self.lock:
+                        self.busy.pop(inst.version, None)
+        threading.Thread(target=rebuild, daemon=True).start()
+        return apps
+
+    def app_choices(self):
+        """The apps to choose from: those of the first installed version (20.0 first in the list)."""
+        for entry in self.config()['versions']:
+            inst = instances.Instance(self.workspace, entry)
+            if not entry.get('archived') and self.is_installed(inst):
+                return inst.list_apps()
+        raise Stop('Install a version first.')
 
     def instance(self, version):
         return instances.find(self.workspace, self.config(), version)
@@ -218,6 +276,11 @@ def make_handler(dashboard, port):
                     self.send_json(HTTPStatus.OK, dashboard.status())
                 except Stop as error:
                     self.send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {'error': str(error)})
+            elif self.path == '/api/app-choices':
+                try:
+                    self.send_json(HTTPStatus.OK, dashboard.app_choices())
+                except Stop as error:
+                    self.send_json(HTTPStatus.CONFLICT, {'error': str(error)})
             elif self.path.startswith(('/api/apps/', '/api/snapshots/')):
                 _, _, what, version = self.path.split('/', 3)
                 try:
@@ -237,7 +300,8 @@ def make_handler(dashboard, port):
                 return
             parts = self.path.strip('/').split('/')
             is_add = parts == ['api', 'add-version']
-            if not is_add and (len(parts) != 3 or parts[0] != 'api' or parts[1] not in ACTIONS):
+            is_global = is_add or parts == ['api', 'test-apps'] or parts[:2] == ['api', 'test-stop']
+            if not is_global and (len(parts) != 3 or parts[0] != 'api' or parts[1] not in ACTIONS):
                 self.send_json(HTTPStatus.NOT_FOUND, {'error': 'Not found.'})
                 return
             try:
@@ -250,9 +314,16 @@ def make_handler(dashboard, port):
             except ValueError:
                 self.send_json(HTTPStatus.BAD_REQUEST, {'error': 'The request is not valid JSON.'})
                 return
-            if is_add:
+            if is_global:
                 try:
-                    dashboard.add_version(text(params, 'version').strip())
+                    if is_add:
+                        dashboard.add_version(text(params, 'version').strip())
+                    elif parts[1] == 'test-apps':
+                        dashboard.set_test_apps(names(params))
+                    else:
+                        error = dashboard.stop_test(parts[2] if len(parts) == 3 else '')
+                        if error:
+                            raise Stop(error)
                     self.send_json(HTTPStatus.OK, {'ok': True})
                 except Stop as error:
                     self.send_json(HTTPStatus.CONFLICT, {'error': str(error)})

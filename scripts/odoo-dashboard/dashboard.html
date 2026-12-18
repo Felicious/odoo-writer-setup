@@ -83,6 +83,12 @@
   .snapshots li div { flex: 1; min-width: 0; }
   .snapshots .label { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .snapshots small { color: var(--muted); }
+  .ask { display: flex; gap: 16px; align-items: center; justify-content: space-between; margin-bottom: 16px;
+         padding: 14px 16px; border: 1px solid var(--accent); border-radius: 8px; background: var(--card); }
+  .ask .muted { display: block; color: var(--muted); font-size: 14px; }
+  .ask button { flex: none; white-space: nowrap; }
+  .linkish { border: none; background: none; color: var(--accent); padding: 0; font-size: 14px; }
+  .linkish:hover { text-decoration: underline; }
   .check { display: flex; gap: 8px; align-items: flex-start; font-size: 14px; }
   .more { margin-top: 28px; }
   .more .muted { color: var(--muted); font-size: 14px; margin: 0 0 8px; }
@@ -101,7 +107,20 @@
   <h1>Odoo dashboard</h1>
   <p class="intro">Start a version, then open it. Each version keeps its own database and its own login.</p>
   <p id="problem" role="alert" hidden></p>
+  <div id="ask-apps" class="ask" hidden>
+    <div><strong>Which apps do you test with most?</strong>
+      <span class="muted">Claude’s quick tests start from a copy of each version with demo data and these apps.
+        Choose 2 to 5.</span></div>
+    <button type="button" class="primary" id="ask-apps-button">Choose apps</button>
+  </div>
   <div id="versions" aria-live="polite"><p class="intro">Loading…</p></div>
+  <section class="more" aria-labelledby="quick-title">
+    <h2 id="quick-title">Quick tests</h2>
+    <p class="muted">Throwaway copies of a version that Claude starts to check something, from a template with demo
+      data and your apps. They never change your databases above. Stop deletes the copy.</p>
+    <p class="muted" id="test-apps"></p>
+    <ul class="snapshots" id="tests"></ul>
+  </section>
   <section class="more" aria-labelledby="add-title">
     <h2 id="add-title">Add a version</h2>
     <p class="muted">Any branch of odoo and enterprise, such as <code>saas-19.4</code>. It gets the next free
@@ -126,7 +145,7 @@ const LABELS = {
   start: 'Starting…', stop: 'Stopping…', apps: 'Installing apps…', reset: 'Resetting…',
   snapshot: 'Saving a snapshot…', restore: 'Restoring a snapshot…', 'delete-snapshot': 'Deleting a snapshot…',
   install: 'Installing… (downloads about 2.4 GB, takes a few minutes)', archive: 'Archiving…',
-  unarchive: 'Unarchiving…',
+  unarchive: 'Unarchiving…', update: 'Updating… (a few minutes)', template: 'Building its quick test template…',
 };
 const list = document.getElementById('versions');
 const problem = document.getElementById('problem');
@@ -272,6 +291,59 @@ async function snapshotsDialog(v) {
   label.focus();
 }
 
+function updateDialog(v) {
+  confirmDialog(`Update ${v.version}?`,
+    `This downloads the latest code of ${v.version} and updates its database. Your changes and the demo data are `
+    + 'kept. The database is saved first as the snapshot “Automatic, before update”. It takes a few minutes.',
+    'Update', () => act('update', v.version), false);
+}
+
+async function testAppsDialog(current) {
+  openDialog('Apps for quick tests', el('p', { class: 'muted' }, 'Loading…'));
+  let apps;
+  try {
+    apps = await getJson('/api/app-choices');
+  } catch (error) {
+    openDialog('Apps for quick tests', el('p', { class: 'error' }, error.message),
+      el('div', { class: 'buttons' }, closeButton('Close')));
+    return;
+  }
+  const chosen = new Set(current || []);
+  const save = el('button', { type: 'button', class: 'primary' }, 'Save');
+  const count = el('span', { class: 'muted' });
+  const search = el('input', { type: 'search', placeholder: 'Search apps', 'aria-label': 'Search apps' });
+  const boxes = el('div', { class: 'apps' }, ...apps.map(app => el('label', {},
+    el('input', { type: 'checkbox', value: app.name, checked: chosen.has(app.name) }),
+    app.title, el('small', {}, app.name))));
+  const update = () => {
+    const n = boxes.querySelectorAll('input:checked').length;
+    count.textContent = `${n} chosen`;
+    for (const box of boxes.querySelectorAll('input:not(:checked)')) box.disabled = n >= 5;
+  };
+  boxes.addEventListener('change', update);
+  search.addEventListener('input', () => {
+    const words = search.value.toLowerCase();
+    for (const label of boxes.children) label.hidden = !label.textContent.toLowerCase().includes(words);
+  });
+  save.addEventListener('click', async () => {
+    const names = [...boxes.querySelectorAll('input:checked')].map(box => box.value);
+    const response = await fetch('/api/test-apps', {
+      method: 'POST', headers: { 'X-Odoo-Dashboard': '1', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ apps: names }),
+    });
+    dialog.close();
+    showProblem(response.ok ? '' : (await response.json()).error);
+    refresh();
+  });
+  openDialog('Apps for quick tests',
+    el('p', { class: 'muted' }, 'Choose the 2 to 5 apps you test with most. Each quick test starts with them '
+      + 'and their demo data. More apps make quick tests slower. A test that needs another app installs it '
+      + 'in its own copy.'),
+    search, boxes, el('div', { class: 'buttons' }, count, closeButton(), save));
+  update();
+  search.focus();
+}
+
 function archiveDialog(v) {
   const installed = v.state !== 'not installed';
   confirmDialog(`Archive ${v.version}?`,
@@ -347,6 +419,7 @@ function row(v) {
       el('button', { onclick: () => appsDialog(v), disabled: v.busy }, 'Apps'),
       el('button', { onclick: () => snapshotsDialog(v), disabled: v.busy }, 'Snapshots'),
       el('button', { onclick: () => resetDialog(v), disabled: v.busy }, 'Reset'),
+      el('button', { onclick: () => updateDialog(v), disabled: v.busy }, 'Update'),
       archive));
   } else {
     if (!v.busy) card.append(el('p', { class: 'note' }, 'Install downloads about 2.4 GB and takes a few minutes.'));
@@ -371,6 +444,7 @@ async function refresh() {
     archived.querySelector('ul').replaceChildren(...hidden.map(v => el('li', {},
       el('div', {}, el('span', { class: 'label' }, v.version), el('small', {}, `Port ${v.port}`)),
       el('button', { type: 'button', onclick: () => act('unarchive', v.version) }, 'Unarchive'))));
+    showTests(data);
   } catch (error) {
     problem.dataset.offline = '1';
     showProblem(error instanceof TypeError
@@ -383,6 +457,27 @@ document.addEventListener('click', () => { if (usersMenuOf) { usersMenuOf = null
 document.addEventListener('keydown', event => {
   if (event.key === 'Escape' && usersMenuOf) { usersMenuOf = null; refresh(); }
 });
+
+const askApps = document.getElementById('ask-apps');
+document.getElementById('ask-apps-button').addEventListener('click', () => testAppsDialog([]));
+
+function showTests(data) {
+  askApps.hidden = data.test_apps !== null;
+  const apps = data.test_apps || [];
+  document.getElementById('test-apps').replaceChildren(
+    data.test_apps === null ? 'No apps chosen yet. ' : `Apps in the templates: ${apps.length ? apps.join(', ') : 'none'}. `,
+    el('button', { type: 'button', class: 'linkish', onclick: () => testAppsDialog(apps) },
+      data.test_apps === null ? 'Choose apps' : 'Change'));
+  const tests = data.tests || [];
+  document.getElementById('tests').replaceChildren(...(tests.length ? tests.map(t => el('li', {},
+    el('div', {}, el('span', { class: 'label' }, `${t.id}.localhost`),
+      el('small', {}, `${t.version} · started ${when(t.created)}${t.busy ? ' · stopping…' : ''}`),
+      t.error ? el('small', { class: 'error' }, ` ${t.error}`) : null),
+    t.open_url && !t.busy ? el('a', { class: 'open', href: t.open_url, target: '_blank', rel: 'noopener noreferrer' }, 'Open') : null,
+    el('button', { type: 'button', disabled: t.busy, onclick: () => fetch(`/api/test-stop/${encodeURIComponent(t.id)}`, {
+      method: 'POST', headers: { 'X-Odoo-Dashboard': '1', 'Content-Type': 'application/json' }, body: '{}',
+    }).then(refresh) }, 'Stop and delete'))) : [el('li', {}, el('small', {}, 'None running.'))]));
+}
 
 addForm.addEventListener('submit', async event => {
   event.preventDefault();

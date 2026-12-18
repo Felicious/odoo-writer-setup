@@ -11,6 +11,9 @@ page and Claude both use them, so they always act the same way.
 | http://odoo19.localhost | 8063 | 19.0 |
 | http://odoo18.localhost | 8064 | 18.0 |
 | http://saas-20-1.localhost | 8065 | saas-20.1 |
+| http://odoo20-test1.localhost | 8100 and up | quick tests |
+
+New versions get the next free port, skipping 8069 to 8079: `/start-odoo` uses those.
 
 Each version has its own address, so you can stay logged in to several versions at once. The
 addresses need Caddy, which `setup.sh` installs. Without it, use `http://127.0.0.1:<port>`, and
@@ -59,6 +62,8 @@ Each version also has:
   again after.
 - **Snapshots**: save the database and its files as they are now, with a name, and restore it
   later. A snapshot keeps every change you made, including records you created by hand.
+- **Update**: download the latest code of the version and update its database. Your changes and
+  the demo data are kept, and the database is saved first as an automatic snapshot.
 - **Reset**: delete the database and create a new one with demo data, with or without the apps
   you installed.
 
@@ -68,6 +73,21 @@ Each version also has:
   archiving", then deletes the version's code and database, which frees about 2 GB. Archived
   versions are listed at the bottom of the page, where **Unarchive** brings them back. Then
   install the version and restore the snapshot.
+
+## Quick tests
+
+Claude's workflows often need Odoo for a minute to check one thing. A quick test copies the
+version's template (a database with demo data and the 2 to 5 apps you test with most) and starts
+the copy at its own address, such as http://odoo20-test1.localhost, in about 2 seconds. It never
+changes your databases. When the check is done, Claude stops it, which deletes the copy.
+
+- The dashboard asks which apps you test with most, the first time. Change them under **Quick
+  tests**, which rebuilds the templates.
+- A template is built the first time a version is tested, and again after it's updated or its
+  apps change. That takes about a minute.
+- Running quick tests are listed under **Quick tests**, with **Open** and **Stop and delete**.
+- In a prompt: `/start-odoo 20.0 quick`. In a script: `instances.py test 20.0`, then
+  `instances.py test-stop <id>`.
 
 To add a version that isn't on the list, such as `saas-19.4`, type it under **Add a version**. It
 gets the next free port. New saas versions (saas-20.2 and later) are added automatically: the
@@ -101,6 +121,10 @@ python3 instances.py add saas-19.4      # then install it
 python3 instances.py archive saas-19.4
 python3 instances.py unarchive saas-19.4
 python3 instances.py check-new          # add saas versions newer than those on the list
+python3 instances.py test-apps sale_management,mrp   # the apps of the quick test templates
+python3 instances.py test 20.0          # a quick test; prints its address and id
+python3 instances.py tests              # the quick tests that run
+python3 instances.py test-stop odoo20-test1
 ```
 
 `install` takes a few minutes and about 2.4 GB of disk space per version. Add `--apps sale,mrp`

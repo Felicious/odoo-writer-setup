@@ -56,8 +56,12 @@ dbs = json.load(open(os.environ['FAKE_PG']))
 json.dump(dbs[sys.argv[-1]], open(sys.argv[sys.argv.index('-f') + 1], 'w'))
 '''
 FAKE_CREATEDB = r'''#!/usr/bin/env python3
-import json, os, sys
-path = os.environ['FAKE_PG']; dbs = json.load(open(path)); dbs[sys.argv[-1]] = {}
+import copy, json, os, sys
+path = os.environ['FAKE_PG']; dbs = json.load(open(path))
+if '-T' in sys.argv:
+    dbs[sys.argv[-1]] = copy.deepcopy(dbs[sys.argv[sys.argv.index('-T') + 1]])
+else:
+    dbs[sys.argv[-1]] = {}
 json.dump(dbs, open(path, 'w'))
 '''
 FAKE_PG_RESTORE = r'''#!/usr/bin/env python3
@@ -337,6 +341,90 @@ class InstancesTest(unittest.TestCase):
         self.assertIsNotNone(self.db())
         self.assertEqual(inst.snapshots(), [])
         self.assertFalse(self.instance().archived)
+
+    def test_reserved_ports(self):
+        instances.change_config(self.work, lambda config: config.update(
+            versions=[{'version': '20.0', 'port': 8061}, {'version': '17.0', 'port': 8068}]))
+        with self.branches('saas-19.4'):
+            self.assertEqual(instances.add_version(self.work, 'saas-19.4')['port'], 8080)
+
+    def test_quick_test(self):
+        inst = self.installed(['sale'])
+        with self.assertRaisesRegex(instances.Stop, 'Quick tests need the apps'):
+            instances.start_test(self.work, '20.0')
+        with self.assertRaisesRegex(instances.Stop, 'at most 5'):
+            instances.set_test_apps(self.work, ['a', 'b', 'c', 'd', 'e', 'f'])
+        self.assertEqual(instances.set_test_apps(self.work, ['mrp', ' sale', 'mrp', 'nope']), ['mrp', 'sale', 'nope'])
+        self.edit_db(edited='mine')
+        with mock.patch.object(instances, 'TEST_PORTS', range(self.ports[1] + 1, self.ports[1] + 50)):
+            first = instances.start_test(self.work, '20.0')
+            self.assertTrue(first['template_built'])
+            self.assertEqual(first['missing_apps'], ['nope'])
+            template = self.db('dashboard_odoo20_template')
+            self.assertEqual(sorted(template['modules']), ['mrp', 'sale', 'web_enterprise'])
+            test_db = self.db('dashboard_odoo20_test1')
+            self.assertEqual(test_db['modules'], template['modules'])
+            self.assertNotIn('edited', test_db)  # a copy of the template, not of the writer's database
+            self.assertEqual(first['id'], 'odoo20-test1')
+            self.assertIn('/dashboard/login?token=', first['open_url'])
+            self.assertTrue(instances.answers(first['port']))
+
+            second = instances.start_test(self.work, '20.0', apps=['mrp'])
+            self.assertFalse(second['template_built'])  # the template is reused
+            self.assertEqual((second['id'], second['port']), ('odoo20-test2', first['port'] + 1))
+            self.assertEqual(self.instance().apps, ['sale'])  # the version's settings are unchanged
+            self.assertEqual([t['id'] for t in instances.list_tests(self.work)], ['odoo20-test1', 'odoo20-test2'])
+            self.assertIn('odoo20-test1', instances.caddy_sites(instances.load_config(self.work)))
+
+            for test in (first, second):
+                instances.stop_test(self.work, test['id'])
+                self.assertIsNone(self.db(f'dashboard_odoo20_test{test["id"][-1]}'))
+                self.assertFalse(instances.port_in_use(test['port']))
+            self.assertEqual(instances.list_tests(self.work), [])
+            self.assertIsNotNone(self.db('dashboard_odoo20_template'))
+            self.assertEqual(self.db()['edited'], 'mine')
+            for bad in ('odoo20-test9', '../x', 'odoo20'):
+                with self.assertRaises(instances.Stop):
+                    instances.stop_test(self.work, bad)
+
+    def test_template_rebuilt_when_apps_or_code_change(self):
+        inst = self.installed()
+        instances.set_test_apps(self.work, ['sale'])
+        self.assertTrue(instances.template_is_stale(inst, ['sale']))
+        instances.build_template(inst, ['sale'])
+        inst = self.instance()
+        self.assertFalse(instances.template_is_stale(inst, ['sale']))
+        self.assertTrue(instances.template_is_stale(inst, ['sale', 'mrp']))
+        state = inst.code.root / '.start-odoo.json'
+        state.write_text(json.dumps({**json.loads(state.read_text()), 'odoo': 'c' * 40}))
+        self.assertTrue(instances.template_is_stale(inst, ['sale']))
+
+    def test_start_catches_up_with_code_changed_elsewhere(self):
+        inst = self.installed()
+        self.assertEqual(self.instance().entry['db_code'], inst.code_commits())
+        state = inst.code.root / '.start-odoo.json'
+        state.write_text(json.dumps({**json.loads(state.read_text()), 'odoo': 'c' * 40}))  # /start-odoo updated it
+        inst = self.instance()
+        inst.start()
+        self.assertIn(['-u', 'all'], [c[c.index('-u'):c.index('-u') + 2] for c in self.odoo_calls() if '-u' in c])
+        self.assertEqual(self.instance().entry['db_code']['odoo'], 'c' * 40)
+        self.assertEqual([s['label'] for s in inst.snapshots()], ['Automatic, before update'])
+        inst.stop()
+        calls = len(self.odoo_calls())
+        inst.start()
+        self.assertFalse(any('-u' in c for c in self.odoo_calls()[calls:]))  # only once
+
+    def test_archive_removes_template_and_tests(self):
+        self.installed()
+        instances.set_test_apps(self.work, [])
+        with mock.patch.object(instances, 'TEST_PORTS', range(self.ports[1] + 1, self.ports[1] + 50)):
+            test = instances.start_test(self.work, '20.0')
+        with mock.patch.object(instances.Version, 'check_untouched'), mock.patch.object(instances.Version, 'remove'):
+            self.instance().archive()
+        self.assertIsNone(self.db('dashboard_odoo20_template'))
+        self.assertIsNone(self.db('dashboard_odoo20_test1'))
+        self.assertFalse(instances.answers(test['port']))
+        self.assertEqual(instances.list_tests(self.work), [])
 
     def test_names(self):
         self.assertEqual([instances.address_name(v) for v in ('20.0', '18.0', 'saas-20.1', 'master')],

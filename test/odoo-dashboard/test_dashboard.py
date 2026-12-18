@@ -80,6 +80,12 @@ class FakeInstance:
 
     demo = True
 
+    def update(self):
+        self.calls.append(('update',))
+
+    def template(self):
+        return mock.Mock(is_managed=lambda: self.version == '20.0')
+
     def install(self, apps, demo):
         self.calls.append(('install', apps, demo))
 
@@ -239,6 +245,34 @@ class DashboardTest(unittest.TestCase):
         self.assertIn('automatically', self.dash.done['saas-20.2'])
         with mock.patch.object(instances, 'check_new_versions', side_effect=instances.Stop('offline')):
             self.dash.check_new_versions()  # logged, not raised
+
+    def test_update(self):
+        self.assertEqual(self.post('/api/update/20.0')[0], 202)
+        self.wait_idle('20.0')
+        self.assertEqual((FakeInstance.calls[-1], self.row('20.0')['done']), (('update',), 'Updated to the latest code.'))
+
+    def test_quick_tests(self):
+        status = json.loads(self.request('GET', '/api/status')[1])
+        self.assertEqual((status['tests'], status['test_apps']), ([], None))
+        self.assertEqual(json.loads(self.request('GET', '/api/app-choices')[1])[0]['name'], 'sale')
+        saved, built = [], []
+        with mock.patch.object(instances, 'set_test_apps', lambda workspace, apps: saved.append(apps) or apps), \
+                mock.patch.object(instances, 'build_template', lambda inst, apps: built.append(inst.version)):
+            self.assertEqual(self.post('/api/test-apps', {'apps': ['sale', 'mrp']})[0], 200)
+            for _ in range(50):
+                if built:
+                    break
+                time.sleep(0.05)
+        self.assertEqual((saved, built), ([['sale', 'mrp']], ['20.0']))  # only the versions that have a template
+        stopped = []
+        with mock.patch.object(instances, 'stop_test', lambda workspace, test_id: stopped.append(test_id)):
+            self.assertEqual(self.post('/api/test-stop/odoo20-test1', {})[0], 200)
+            for _ in range(50):
+                if stopped:
+                    break
+                time.sleep(0.05)
+        self.assertEqual(stopped, ['odoo20-test1'])
+        self.assertEqual(self.request('POST', '/api/test-stop/odoo20-test1', body='{}')[0], 403)
 
     def test_unknown_version_and_action(self):
         self.assertEqual(self.post('/api/start/9.0')[0], 409)

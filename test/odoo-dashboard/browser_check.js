@@ -56,6 +56,13 @@ const check = (name, ok) => { results.push(ok); console.log(`${ok ? 'PASS' : 'FA
   await page.getByRole('button', { name: 'Cancel' }).click();
   check(`${version} still runs after Cancel`, await card.getByText('Running').isVisible());
 
+  // Update: the dialog asks first; Cancel changes nothing.
+  await card.getByRole('button', { name: 'Update' }).click();
+  check('Update asks first', await page.getByRole('dialog').getByRole('button', { name: 'Update' }).isVisible());
+  await page.getByRole('button', { name: 'Cancel' }).click();
+
+  check('the Quick tests section is on the page', await page.getByRole('heading', { name: 'Quick tests' }).isVisible());
+
   check('no errors in the page', errors.length === 0);
   await browser.close();
   process.exit(results.includes(false) ? 1 : 0);

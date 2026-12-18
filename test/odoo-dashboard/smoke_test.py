@@ -218,6 +218,32 @@ def check_destructive(version):
         run_action('delete-snapshot', version, {'id': snapshot_id})
 
 
+def check_quick_test(version):
+    print(f'\n== Quick test of {version}')
+    workspace = Path.home() / 'Documents' / 'odoo'
+    if instances.load_config(workspace).get('test_apps') is None:
+        print('SKIP  no apps chosen for quick tests yet (the dashboard asks the writer)')
+        return
+    proc = subprocess.run([sys.executable, '-I', str(SCRIPTS / 'instances.py'), 'test', version],
+                          capture_output=True, text=True, timeout=900)
+    if not check('starts', proc.returncode == 0, proc.stderr.strip()[-300:]):
+        return
+    test = json.loads(proc.stdout)
+    try:
+        jar = http.cookiejar.CookieJar()
+        _, final, _ = request(test['open_url'], jar=jar)
+        info = session_info(test['url'], jar)
+        check(f'opens logged in at {test["url"]}', info.get('username') == 'admin' and final.endswith('/odoo'), final)
+        check('runs on its own copy of the template', info.get('db') == test['database'], info.get('db'))
+        check('is listed on the dashboard', test['id'] in [t['id'] for t in json.loads(
+            request(DASHBOARD + '/api/status')[2])['tests']])
+    finally:
+        instances.stop_test(workspace, test['id'])
+    check('test-stop deletes the copy', not instances.Instance(
+        workspace, {'version': version, 'port': test['port']}, 'test', test['id']).database_exists()
+        and not instances.port_in_use(test['port']))
+
+
 def find_playwright():
     cores = sorted(glob.glob(str(Path.home() / '.npm/_npx/*/node_modules/playwright-core')))
     chromes = sorted(glob.glob(str(Path.home() / '.cache/ms-playwright/chromium-*/chrome-linux*/chrome')))
@@ -273,6 +299,8 @@ def main():
             if status()[version]['state'] != 'running':
                 run_action('start', version, timeout=300)
         check_side_by_side(versions)
+        if versions:
+            check_quick_test(versions[0])
         if args.browser and versions:
             check_browser(versions[0])
         if args.destructive:

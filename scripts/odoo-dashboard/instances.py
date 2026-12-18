@@ -18,6 +18,14 @@
     instances.py unarchive <version>                 show it again (then install it)
     instances.py check-new                           add saas versions newer than those on the list
 
+Quick tests (for Claude's workflows: a throwaway copy of a version, deleted when done):
+    instances.py test-apps [a,b,...]                 show or set the apps of the quick test templates
+    instances.py test <version> [--apps a,b]         copy the template and start the copy (also:
+                                                     start <version> --test); prints its address
+    instances.py tests                               the quick tests that run
+    instances.py test-stop <id>                      stop a quick test and delete its database
+    instances.py template <version>                  build the template now (test does it if needed)
+
 The list of versions is in ~/Documents/odoo/dashboard/instances.json. It is created with the
 team's defaults the first time. Each version runs from its own code copy in
 ~/Documents/odoo/versions/<version>/ (see odoo_versions.py), never from the main odoo and
@@ -43,6 +51,19 @@ Open, without the login page: start loads the add-on in addons/dashboard_autolog
 server-wide module, so no database contains it) and writes a new random token in the database and
 in dashboard/run/<name>.token. http://<address>/dashboard/login?token=<token> logs the browser in
 as admin. Without the right token, it shows the usual login page.
+
+Quick tests: each version has a template database (dashboard_<name>_template) with demo data and
+the writer's apps (test_apps in instances.json, 2 to 5 apps they test with most). A quick test
+copies it (createdb -T, and its files) to dashboard_<name>_test<n>, starts the copy at
+http://<name>-test<n>.localhost (ports from 8100), and test-stop deletes the copy. The template
+is rebuilt when the code or the apps change, so it never runs and never changes otherwise.
+
+Ports: the versions get the next free port from 8060, skipping 8069-8079, which /start-odoo
+uses. Quick tests use 8100-8199.
+
+The code folders in ~/Documents/odoo/versions/ are shared with /start-odoo, which can update
+them. Each database remembers the code it was last updated with (db_code in instances.json), and
+start updates it first (-u all) if the code changed since.
 
 This script only touches what it made: version folders made by odoo_versions.py, databases
 marked as dashboard databases, and Odoo processes it started (it checks their command line).
@@ -85,6 +106,13 @@ START_TIMEOUT = 300
 STOP_TIMEOUT = 60
 ODOO_TIMEOUT = 3600
 FILESTORE = Path.home() / '.local' / 'share' / 'Odoo' / 'filestore'
+RESERVED_PORTS = range(8069, 8080)  # /start-odoo: 8069, and the next ones for its extra instances
+TEST_PORTS = range(8100, 8200)
+TEST_ID = re.compile(r'^[a-z0-9-]+-test\d+$')
+MAX_TEST_APPS = 5
+NEED_TEST_APPS = ('Quick tests need the apps the writer tests with most (2 to 5, such as sale,mrp). '
+                  'Ask them, then run: instances.py test-apps <apps>. They can also choose them on the '
+                  'dashboard, http://odoo.localhost.')
 SNAPSHOT_ID = re.compile(r'^\d{8}-\d{6}(-\d+)?$')
 MODULE_NAME = re.compile(r'^[a-z0-9_]+$')
 AUTOMATIC = 'Automatic, before '
@@ -137,13 +165,17 @@ def answers(port):
 
 
 class Instance:
-    def __init__(self, workspace, entry):
+    """A version's database and its Odoo. kind 'template' and 'test' are its quick test databases:
+    same code, another name (and so another database, address, log and PID file)."""
+
+    def __init__(self, workspace, entry, kind='version', name=None):
         self.workspace = workspace
         self.entry = entry
+        self.kind = kind
         self.version = entry['version']
         self.port = entry['port']
         self.archived = entry.get('archived', False)
-        self.name = address_name(self.version)
+        self.name = name or address_name(self.version)
         self.database = 'dashboard_' + self.name.replace('-', '_')
         self.code = Version(workspace, self.version)
         state = workspace / 'dashboard'
@@ -166,8 +198,13 @@ class Instance:
         return {'odoo': state.get('odoo'), 'enterprise': state.get('enterprise')}
 
     def save_settings(self, **changes):
+        if self.kind != 'version':
+            return  # a template or a quick test never changes the version's settings
         self.entry.update(changes)
         update_entry(self.workspace, self.version, changes)
+
+    def template(self):
+        return Instance(self.workspace, self.entry, 'template', f'{self.name}-template')
 
     # --- what exists ---
 
@@ -244,6 +281,7 @@ class Instance:
         return {'version': self.version, 'name': self.name, 'port': self.port,
                 'url': self.status_url(), 'address': f'{self.name}.localhost',
                 'database': self.database, 'state': state, 'log': str(self.log_file),
+                'open_url': self.open_url() if state == 'running' else None,
                 'apps': self.apps, 'demo': self.demo}
 
     # --- running Odoo ---
@@ -300,7 +338,8 @@ class Instance:
                 raise
         psql(self.database, f"insert into ir_config_parameter (key, value) values ('{MARK}', '1') "
                             "on conflict (key) do update set value = '1'")
-        self.save_settings(apps=[a for a in dict.fromkeys(apps) if a not in BASE_APPS], demo=demo)
+        self.save_settings(apps=[a for a in dict.fromkeys(apps) if a not in BASE_APPS], demo=demo,
+                           db_code=self.code_commits())
         return {**self.status(), 'installed': True}
 
     def archive(self):
@@ -308,10 +347,17 @@ class Instance:
         if self.archived:
             return {**self.status(), 'archived': False}
         self.stop()
+        # Quick tests run from the same code folder, and are throwaway: stop and delete them first.
+        for test in load_config(self.workspace).get('tests', []):
+            if test['version'] == self.version:
+                stop_test(self.workspace, test['id'])
         has_code = (self.code.root / STATE).exists()
         if has_code:
             self.code.check_not_running()
             self.code.check_untouched()  # before deleting anything
+        template = self.template()
+        if template.is_managed():
+            template.drop_database()
         snapshot = None
         if self.is_installed():
             snapshot = self.save_snapshot(time.strftime('Before archiving, %d %b %Y'))
@@ -336,6 +382,8 @@ class Instance:
             raise Stop(f'{self.version} is not installed. Install it first.')
         if port_in_use(self.port):
             raise Stop(f'Port {self.port} is already used by another program. Stop it first.')
+        if self.kind == 'version':
+            self.catch_up_with_code()
         self.log_file.parent.mkdir(parents=True, exist_ok=True)
         self.pid_file.parent.mkdir(parents=True, exist_ok=True)
         self.new_login_token()
@@ -375,6 +423,15 @@ class Instance:
         self.token_file.unlink(missing_ok=True)
         return {**self.status(), 'stopped': True}
 
+    def catch_up_with_code(self):
+        """/start-odoo shares the code folder and can update it: update the database to that code."""
+        commits = self.code_commits()
+        if self.entry.get('db_code') and self.entry['db_code'] != commits:
+            self.save_snapshot(AUTOMATIC + 'update', automatic=True)
+            self.run_odoo('-u', 'all', what='The code changed since the last start. Updating the database of')
+        if self.entry.get('db_code') != commits:
+            self.save_settings(db_code=commits)
+
     def update(self):
         self.check_active()
         if not self.is_installed():
@@ -383,8 +440,14 @@ class Instance:
         if was_running:
             self.stop()
         changed = self.code.update()['updated']
-        if changed:
+        if changed or self.entry.get('db_code') != self.code_commits():
+            self.save_snapshot(AUTOMATIC + 'update', automatic=True)
             self.run_odoo('-u', 'all', what='Updating the database of')
+            self.save_settings(db_code=self.code_commits())
+        template = self.template()
+        test_apps = load_config(self.workspace).get('test_apps')
+        if test_apps is not None and template.database_exists() and template_is_stale(self, test_apps):
+            build_template(self, test_apps)
         result = {**self.status(), 'updated': changed}
         if was_running:
             result = {**self.start(), 'updated': changed}
@@ -419,14 +482,20 @@ class Instance:
             apps.append({'name': name, 'title': title, 'installed': state == 'installed'})
         return apps
 
+    def existing_modules(self, names):
+        """The names, of those given, that are modules of this version (apps or not)."""
+        if not names:
+            return []
+        return psql(self.database, "select name from ir_module_module where name in (%s)"
+                    % ','.join(f"'{n}'" for n in names if MODULE_NAME.match(n))).split()
+
     def install_apps(self, apps):
         self.check_installed()
         apps = list(dict.fromkeys(apps))
         bad = [a for a in apps if not MODULE_NAME.match(a)]
         if bad or not apps:
             raise Stop(f'Not an app name: {", ".join(bad)}.' if bad else 'Choose at least one app.')
-        found = psql(self.database, "select name from ir_module_module where name in (%s)"
-                     % ','.join(f"'{a}'" for a in apps)).split()
+        found = self.existing_modules(apps)
         missing = [a for a in apps if a not in found]
         if missing:
             raise Stop(f'{self.version} has no app named {", ".join(missing)}.')
@@ -546,6 +615,7 @@ class Instance:
             updated = info.get('code') != self.code_commits()
             if updated:
                 self.run_odoo('-u', 'all', what='Updating the restored database of')
+            self.save_settings(db_code=self.code_commits())
             return {**self.status(), 'restored': snapshot_id, 'updated': updated}
         return self.while_stopped(restore)
 
@@ -609,6 +679,8 @@ def add_version(workspace, version, check_branch=True):
     def change(config):
         check_new(config)  # again, in case it was added meanwhile
         port = max([config['dashboard_port']] + [v['port'] for v in config['versions']]) + 1
+        while port in RESERVED_PORTS:
+            port += 1
         entry = {'version': version, 'port': port}
         config['versions'].append(entry)
         return entry
@@ -628,6 +700,145 @@ def check_new_versions(workspace):
     return new
 
 
+# --- quick tests ---
+
+def lock(workspace, name):
+    """An exclusive lock, held until the returned file is closed (use it in a with block)."""
+    path = workspace / 'dashboard' / 'run' / f'{name}.lock'
+    path.parent.mkdir(parents=True, exist_ok=True)
+    handle = open(path, 'w')
+    fcntl.flock(handle, fcntl.LOCK_EX)
+    return handle
+
+
+def check_test_apps(apps):
+    apps = list(dict.fromkeys(a.strip() for a in apps if a.strip()))
+    bad = [a for a in apps if not MODULE_NAME.match(a)]
+    if bad:
+        raise Stop(f'Not an app name: {", ".join(bad)}.')
+    if len(apps) > MAX_TEST_APPS:
+        raise Stop(f'Choose at most {MAX_TEST_APPS} apps: each one makes quick tests slower.')
+    return apps
+
+
+def set_test_apps(workspace, apps):
+    apps = check_test_apps(apps)
+    change_config(workspace, lambda config: config.update(test_apps=apps))
+    return apps
+
+
+def template_is_stale(inst, test_apps):
+    built = inst.entry.get('template') or {}
+    template = inst.template()
+    return (not template.is_managed() or built.get('code') != inst.code_commits()
+            or built.get('apps') != list(test_apps))
+
+
+def build_template(inst, test_apps):
+    """(Re)build the version's quick test template, with demo data and the writer's apps."""
+    template = inst.template()
+    with lock(inst.workspace, template.name):
+        # A module can be missing from an older version: leave it out, and say so.
+        known = set(inst.existing_modules(test_apps)) if inst.is_installed() else set(test_apps)
+        apps = [a for a in test_apps if a in known]
+        template.drop_database()
+        try:
+            template.run_odoo('-i', ','.join(BASE_APPS + apps), *template.demo_args(True),
+                              what='Building the quick test template of')
+            psql(template.database, f"insert into ir_config_parameter (key, value) values ('{MARK}', '1') "
+                                    "on conflict (key) do update set value = '1'")
+        except Stop:
+            if template.database_exists():
+                subprocess.run(['dropdb', template.database], capture_output=True)
+            shutil.rmtree(template.filestore, ignore_errors=True)
+            raise
+        built = {'code': inst.code_commits(), 'apps': list(test_apps)}
+        inst.entry['template'] = built
+        update_entry(inst.workspace, inst.version, {'template': built})
+    return {'version': inst.version, 'database': template.database, 'apps': apps,
+            'missing_apps': [a for a in test_apps if a not in apps]}
+
+
+def test_instance(workspace, test):
+    return Instance(workspace, {'version': test['version'], 'port': test['port']}, 'test', test['id'])
+
+
+def start_test(workspace, version, apps=()):
+    """Copy the version's template and start the copy. Returns its address."""
+    config = load_config(workspace)
+    inst = find(workspace, config, version)
+    inst.check_active()
+    if not inst.code.is_ready():
+        raise Stop(f'{version} is not installed on the dashboard. Install it there first.')
+    test_apps = config.get('test_apps')
+    if test_apps is None:
+        raise Stop(NEED_TEST_APPS)
+    built = {}
+    if template_is_stale(inst, test_apps):
+        log(f'Building the quick test template of {version} first (once, or after an update)...')
+        built = build_template(inst, test_apps)
+    template = inst.template()
+
+    def reserve(config):
+        tests = config.setdefault('tests', [])
+        used = {t['port'] for t in tests}
+        port = next((p for p in TEST_PORTS if p not in used and not port_in_use(p) and not port_in_use(p + 1000)),
+                    None)
+        if port is None:
+            raise Stop('Too many quick tests run. Stop some first: instances.py tests')
+        ids = {t['id'] for t in tests}
+        n = next(n for n in range(1, 1000) if f'{inst.name}-test{n}' not in ids)
+        test = {'id': f'{inst.name}-test{n}', 'version': version, 'port': port,
+                'created': time.strftime('%Y-%m-%dT%H:%M:%S%z')}
+        tests.append(test)
+        return test
+    test = change_config(workspace, reserve)
+    copy = test_instance(workspace, test)
+    try:
+        with lock(workspace, template.name):
+            copy.drop_database()
+            subprocess.run(['createdb', '-T', template.database, copy.database], check=True,
+                           capture_output=True, text=True)
+            if template.filestore.is_dir():
+                shutil.copytree(template.filestore, copy.filestore)
+        sync_addresses(load_config(workspace))
+        copy.start()
+        if apps:
+            copy.install_apps(list(apps))
+    except (Stop, subprocess.CalledProcessError) as error:
+        stop_test(workspace, test['id'])
+        raise Stop(f'The quick test of {version} did not start: {getattr(error, "stderr", None) or error}')
+    return {'id': test['id'], 'version': version, 'url': copy.status_url(), 'open_url': copy.open_url(),
+            'port': test['port'], 'database': copy.database, 'login': 'admin / admin',
+            'template_built': bool(built), 'missing_apps': built.get('missing_apps', []),
+            'stop': f'instances.py test-stop {test["id"]}'}
+
+
+def list_tests(workspace):
+    result = []
+    for test in load_config(workspace).get('tests', []):
+        copy = test_instance(workspace, test)
+        running = bool(copy.pid())
+        result.append({**test, 'url': copy.status_url(), 'open_url': copy.open_url() if running else None,
+                       'database': copy.database, 'running': running})
+    return result
+
+
+def stop_test(workspace, test_id):
+    if not TEST_ID.match(test_id):
+        raise Stop(f'{test_id!r} is not a quick test.')
+    test = next((t for t in load_config(workspace).get('tests', []) if t['id'] == test_id), None)
+    if test is None:
+        raise Stop(f'There is no quick test {test_id}. See: instances.py tests')
+    copy = test_instance(workspace, test)
+    copy.stop()
+    copy.drop_database()
+    change_config(workspace, lambda config: config.update(
+        tests=[t for t in config.get('tests', []) if t['id'] != test_id]))
+    sync_addresses(load_config(workspace))
+    return {'stopped': test_id, 'deleted': copy.database}
+
+
 def addresses_enabled():
     return CADDY_FILE.exists() and os.access(CADDY_FILE, os.W_OK) and shutil.which('caddy') is not None
 
@@ -636,6 +847,7 @@ def caddy_sites(config):
     """Caddy's list of addresses: the dashboard, then every version that isn't archived."""
     sites = [('odoo', config['dashboard_port'])]
     sites += [(address_name(v['version']), v['port']) for v in config['versions'] if not v.get('archived')]
+    sites += [(t['id'], t['port']) for t in config.get('tests', [])]
     blocks = [f'http://{name}.localhost {{\n\tbind 127.0.0.1 [::1]\n\treverse_proxy 127.0.0.1:{port}\n}}\n'
               for name, port in sites]
     return '# Written by odoo-writer-setup/scripts/odoo-dashboard/instances.py. Changes are overwritten.\n\n' \
@@ -690,8 +902,13 @@ def main():
     status = commands.add_parser('status')
     status.add_argument('--json', action='store_true')
     commands.add_parser('check-new')
+    commands.add_parser('tests')
+    test_apps = commands.add_parser('test-apps')
+    test_apps.add_argument('apps', nargs='?', help='technical names, for example sale,mrp ("" for none)')
+    test_stop = commands.add_parser('test-stop')
+    test_stop.add_argument('id')
     for name in ('install', 'start', 'stop', 'update', 'apps', 'reset', 'snapshots', 'snapshot', 'restore',
-                 'delete-snapshot', 'add', 'archive', 'unarchive'):
+                 'delete-snapshot', 'add', 'archive', 'unarchive', 'test', 'template'):
         command = commands.add_parser(name)
         command.add_argument('version')
         if name == 'install':
@@ -699,6 +916,10 @@ def main():
             command.add_argument('--no-demo', action='store_true')
         elif name == 'apps':
             command.add_argument('--install', default='', help='technical names, for example sale,mrp')
+        elif name == 'start':
+            command.add_argument('--test', action='store_true', help='start a quick test instead (same as test)')
+        elif name == 'test':
+            command.add_argument('--apps', default='', help='extra apps for this test only')
         elif name == 'reset':
             command.add_argument('--no-apps', action='store_true', help="don't install the saved apps again")
         elif name == 'snapshot':
@@ -719,6 +940,21 @@ def main():
             return
         if args.command == 'check-new':
             print(json.dumps({'added': check_new_versions(workspace)}, indent=2))
+            return
+        if args.command in ('tests', 'test-apps', 'test-stop'):
+            if args.command == 'tests':
+                result = list_tests(workspace)
+            elif args.command == 'test-stop':
+                result = stop_test(workspace, args.id)
+            elif args.apps is None:
+                result = {'test_apps': config.get('test_apps')}
+            else:
+                result = {'test_apps': set_test_apps(workspace, args.apps.split(','))}
+            print(json.dumps(result, indent=2))
+            return
+        if args.command == 'test' or (args.command == 'start' and args.test):
+            apps = [a for a in getattr(args, 'apps', '').split(',') if a]
+            print(json.dumps(start_test(workspace, args.version, apps), indent=2))
             return
         if args.command == 'add':
             add_version(workspace, args.version)
@@ -742,6 +978,11 @@ def main():
             result = instance.restore_snapshot(args.id)
         elif args.command == 'delete-snapshot':
             result = instance.delete_snapshot(args.id)
+        elif args.command == 'template':
+            test_apps = config.get('test_apps')
+            if test_apps is None:
+                raise Stop(NEED_TEST_APPS)
+            result = build_template(instance, test_apps)
         else:
             result = getattr(instance, args.command)()
     except Stop as error:
