@@ -272,6 +272,68 @@ class InstancesTest(unittest.TestCase):
         self.assertEqual([s['label'] for s in inst.snapshots()], ['b'])
         self.assertEqual(inst.save_snapshot('')['label'][:12], 'Snapshot of ')
 
+    def branches(self, *names):
+        return mock.patch.object(instances, 'remote_branches', lambda workspace, pattern: set(names))
+
+    def test_add_version(self):
+        top = max(self.ports) + 1
+        with self.branches('saas-19.4', 'saas-20.1'):
+            self.assertEqual(instances.add_version(self.work, 'saas-19.4'), {'version': 'saas-19.4', 'port': top})
+            for version, error in (('saas-19.4', 'already on the dashboard.'),
+                                   ('master', r'already on the dashboard \(archived'),
+                                   ('saas-19.3', 'no branch named saas-19.3'),
+                                   ('19.0; rm', 'is not a version')):
+                with self.assertRaisesRegex(instances.Stop, error):
+                    instances.add_version(self.work, version)
+        self.assertEqual(self.instance('saas-19.4').status()['state'], 'not installed')
+
+    def test_check_new_versions(self):
+        top = max(self.ports) + 1
+        with self.branches('saas-19.4', 'saas-20.1', 'saas-20.3', 'saas-20.2', 'saas-x'):
+            self.assertEqual(instances.check_new_versions(self.work), ['saas-20.2', 'saas-20.3'])
+            self.assertEqual(instances.check_new_versions(self.work), [])
+        ports = {v['version']: v['port'] for v in instances.load_config(self.work)['versions']}
+        self.assertEqual((ports['saas-20.2'], ports['saas-20.3']), (top, top + 1))
+
+    def test_check_new_versions_without_saas(self):
+        instances.change_config(self.work, lambda config: config['versions'].pop(1))
+        with self.branches('saas-19.4', 'saas-20.1'):
+            self.assertEqual(instances.check_new_versions(self.work), ['saas-20.1'])
+
+    def test_archive(self):
+        inst = self.installed(['sale'])
+        inst.start()
+        with mock.patch.object(instances.Version, 'check_untouched'), \
+                mock.patch.object(instances.Version, 'remove') as remove:
+            result = inst.archive()
+        remove.assert_called_once_with(confirmed=True)
+        self.assertEqual(result['state'], 'archived')
+        self.assertIsNone(inst.pid())
+        self.assertIsNone(self.db())
+        snapshot = inst.snapshots()[0]
+        self.assertEqual((snapshot['id'], snapshot['automatic']), (result['snapshot'], False))
+        self.assertTrue(snapshot['label'].startswith('Before archiving, '))
+        self.assertTrue(self.instance().archived)
+        for action in (inst.start, inst.reset, lambda: inst.install([], True)):
+            with self.assertRaisesRegex(instances.Stop, 'archived'):
+                action()
+        self.assertEqual(self.instance().unarchive()['state'], 'not installed')
+        inst = self.instance()
+        inst.install(inst.apps, inst.demo)
+        self.assertIn('sale', self.db()['modules'])
+        self.assertEqual(len(inst.snapshots()), 1)
+
+    def test_archive_keeps_everything_if_the_code_was_changed(self):
+        inst = self.installed()
+        with mock.patch.object(instances.Version, 'check_untouched', side_effect=instances.Stop('changed files')), \
+                mock.patch.object(instances.Version, 'remove') as remove:
+            with self.assertRaisesRegex(instances.Stop, 'changed files'):
+                inst.archive()
+        remove.assert_not_called()
+        self.assertIsNotNone(self.db())
+        self.assertEqual(inst.snapshots(), [])
+        self.assertFalse(self.instance().archived)
+
     def test_names(self):
         self.assertEqual([instances.address_name(v) for v in ('20.0', '18.0', 'saas-20.1', 'master')],
                          ['odoo20', 'odoo18', 'saas-20-1', 'master'])

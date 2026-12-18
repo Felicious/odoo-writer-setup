@@ -13,6 +13,10 @@
     instances.py snapshot <version> [--label text]   save the database and its files
     instances.py restore <version> <id>              go back to a snapshot
     instances.py delete-snapshot <version> <id>      delete a snapshot
+    instances.py add <version>                       add a version, such as saas-19.4, at the next port
+    instances.py archive <version>                   hide it and delete its code and database
+    instances.py unarchive <version>                 show it again (then install it)
+    instances.py check-new                           add saas versions newer than those on the list
 
 The list of versions is in ~/Documents/odoo/dashboard/instances.json. It is created with the
 team's defaults the first time. Each version runs from its own code copy in
@@ -28,6 +32,12 @@ is kept), so a click by mistake can be undone with Restore.
 
 Each version's settings are kept in instances.json: "apps" (the apps installed with this script,
 which Reset installs again) and "demo" (false if it was installed without demo data).
+
+Archive saves the database as a snapshot named "Before archiving", then deletes the version's code
+copy and database (about 2 GB). Its snapshots are kept: after Unarchive and Install, restore it.
+
+New saas versions: check-new adds every saas branch of odoo and enterprise that is newer than the
+newest saas version on the list. The dashboard runs it once a day.
 
 This script only touches what it made: version folders made by odoo_versions.py, databases
 marked as dashboard databases, and Odoo processes it started (it checks their command line).
@@ -49,7 +59,7 @@ import urllib.request
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from odoo_versions import Stop, Version, log  # noqa: E402
+from odoo_versions import REPOS, STATE, VERSION_RE, Stop, Version, git, log  # noqa: E402
 
 DASHBOARD_PORT = 8060
 DEFAULT_VERSIONS = [
@@ -251,6 +261,31 @@ class Instance:
                             "on conflict (key) do update set value = '1'")
         self.save_settings(apps=[a for a in dict.fromkeys(apps) if a not in BASE_APPS], demo=demo)
         return {**self.status(), 'installed': True}
+
+    def archive(self):
+        """Hide the version: save its database as a snapshot, then delete its code copy and database."""
+        if self.archived:
+            return {**self.status(), 'archived': False}
+        self.stop()
+        has_code = (self.code.root / STATE).exists()
+        if has_code:
+            self.code.check_not_running()
+            self.code.check_untouched()  # before deleting anything
+        snapshot = None
+        if self.is_installed():
+            snapshot = self.save_snapshot(time.strftime('Before archiving, %d %b %Y'))
+        if self.is_managed():
+            self.drop_database()
+        if has_code:
+            self.code.remove(confirmed=True)
+        self.archived = True
+        self.save_settings(archived=True)
+        return {**self.status(), 'archived': True, 'snapshot': snapshot and snapshot['id']}
+
+    def unarchive(self):
+        self.archived = False
+        self.save_settings(archived=False)
+        return self.status()
 
     def start(self):
         self.check_active()
@@ -472,18 +507,82 @@ class Instance:
         return self.while_stopped(restore)
 
 
-def update_entry(workspace, version, changes):
-    """Change one version's settings in instances.json, safely if two actions run at once."""
+def change_config(workspace, change):
+    """Change instances.json with change(config), safely if two actions run at once."""
     path = workspace / 'dashboard' / 'instances.json'
+    load_config(workspace)  # creates it the first time
     with open(path.with_suffix('.lock'), 'w') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         config = json.loads(path.read_text())
-        for entry in config['versions']:
-            if entry['version'] == version:
-                entry.update(changes)
+        result = change(config)
         temp = path.with_suffix('.tmp')
         temp.write_text(json.dumps(config, indent=2) + '\n')
         temp.replace(path)
+    return result
+
+
+def update_entry(workspace, version, changes):
+    """Change one version's settings in instances.json."""
+    def change(config):
+        for entry in config['versions']:
+            if entry['version'] == version:
+                entry.update(changes)
+    change_config(workspace, change)
+
+
+def remote_branches(workspace, pattern):
+    """The branches matching pattern (such as saas-*) that exist in both odoo and enterprise."""
+    found = None
+    for name in REPOS:
+        repo = workspace / name
+        if not (repo / '.git').exists():
+            raise Stop(f'{repo} is missing. Complete the one-time setup first.')
+        lines = git(repo, 'ls-remote', '--heads', Version.remote(repo, name), f'refs/heads/{pattern}')
+        branches = {line.split('refs/heads/', 1)[1] for line in lines.splitlines() if 'refs/heads/' in line}
+        found = branches if found is None else found & branches
+    return found
+
+
+def saas_key(version):
+    match = re.fullmatch(r'saas-(\d+)\.(\d+)', version)
+    return (int(match.group(1)), int(match.group(2))) if match else None
+
+
+def add_version(workspace, version, check_branch=True):
+    """Add a version at the next port, not installed yet."""
+    if not VERSION_RE.fullmatch(version):
+        raise Stop(f'{version!r} is not a version such as 20.0, saas-19.4 or master.')
+
+    def check_new(config):
+        for entry in config['versions']:
+            if entry['version'] == version:
+                raise Stop(f'{version} is already on the dashboard'
+                           + (' (archived: unarchive it).' if entry.get('archived') else '.'))
+
+    check_new(load_config(workspace))
+    if check_branch and version not in remote_branches(workspace, version):
+        raise Stop(f'odoo and enterprise have no branch named {version}.')
+
+    def change(config):
+        check_new(config)  # again, in case it was added meanwhile
+        port = max([config['dashboard_port']] + [v['port'] for v in config['versions']]) + 1
+        entry = {'version': version, 'port': port}
+        config['versions'].append(entry)
+        return entry
+    return change_config(workspace, change)
+
+
+def check_new_versions(workspace):
+    """Add the saas versions that are newer than the newest one on the list. Returns them."""
+    known = [saas_key(v['version']) for v in load_config(workspace)['versions'] if saas_key(v['version'])]
+    branches = sorted((b for b in remote_branches(workspace, 'saas-*') if saas_key(b)), key=saas_key)
+    if not known:
+        new = branches[-1:]  # a list without saas versions only gets the newest one
+    else:
+        new = [b for b in branches if saas_key(b) > max(known)]
+    for version in new:
+        add_version(workspace, version, check_branch=False)
+    return new
 
 
 def addresses_enabled():
@@ -547,8 +646,9 @@ def main():
     commands = parser.add_subparsers(dest='command', required=True)
     status = commands.add_parser('status')
     status.add_argument('--json', action='store_true')
+    commands.add_parser('check-new')
     for name in ('install', 'start', 'stop', 'update', 'apps', 'reset', 'snapshots', 'snapshot', 'restore',
-                 'delete-snapshot'):
+                 'delete-snapshot', 'add', 'archive', 'unarchive'):
         command = commands.add_parser(name)
         command.add_argument('version')
         if name == 'install':
@@ -574,8 +674,17 @@ def main():
             else:
                 print_table(rows)
             return
+        if args.command == 'check-new':
+            print(json.dumps({'added': check_new_versions(workspace)}, indent=2))
+            return
+        if args.command == 'add':
+            add_version(workspace, args.version)
+            config = load_config(workspace)
+            sync_addresses(config)
         instance = find(workspace, config, args.version)
-        if args.command == 'install':
+        if args.command == 'add':
+            result = instance.status()
+        elif args.command == 'install':
             result = instance.install([a for a in args.apps.split(',') if a], not args.no_demo)
         elif args.command == 'apps':
             names = [a for a in args.install.split(',') if a]

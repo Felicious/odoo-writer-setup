@@ -34,6 +34,17 @@ Then open http://odoo.localhost. Each version has **Start**, **Stop** and **Open
 - **Reset**: delete the database and create a new one with demo data, with or without the apps
   you installed.
 
+- **Install**: for a version that isn't installed yet. It downloads about 2.4 GB and takes a few
+  minutes.
+- **Archive**: for a version you rarely use. It saves the database as a snapshot named "Before
+  archiving", then deletes the version's code and database, which frees about 2 GB. Archived
+  versions are listed at the bottom of the page, where **Unarchive** brings them back. Then
+  install the version and restore the snapshot.
+
+To add a version that isn't on the list, such as `saas-19.4`, type it under **Add a version**. It
+gets the next free port. New saas versions (saas-20.2 and later) are added automatically: the
+dashboard checks GitHub when it starts and once a day.
+
 Reset and Restore first save the current database as an automatic snapshot ("Automatic, before
 reset" or "Automatic, before restore"), so a click by mistake can be undone. Only the latest
 automatic snapshot is kept.
@@ -60,6 +71,10 @@ python3 instances.py snapshot 19.0 --label "Before the MRP video"
 python3 instances.py snapshots 19.0     # list them, with their ids
 python3 instances.py restore 19.0 <id>
 python3 instances.py reset 19.0         # add --no-apps to leave out the apps you installed
+python3 instances.py add saas-19.4      # then install it
+python3 instances.py archive saas-19.4
+python3 instances.py unarchive saas-19.4
+python3 instances.py check-new          # add saas versions newer than those on the list
 ```
 
 `install` takes a few minutes and about 2.4 GB of disk space per version. Add `--apps sale,mrp`

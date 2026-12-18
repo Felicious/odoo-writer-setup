@@ -71,6 +71,17 @@ class FakeInstance:
     def delete_snapshot(self, snapshot_id):
         self.calls.append(('delete', snapshot_id))
 
+    demo = True
+
+    def install(self, apps, demo):
+        self.calls.append(('install', apps, demo))
+
+    def archive(self):
+        self.calls.append(('archive',))
+
+    def unarchive(self):
+        self.calls.append(('unarchive',))
+
 
 class DashboardTest(unittest.TestCase):
     def setUp(self):
@@ -187,6 +198,35 @@ class DashboardTest(unittest.TestCase):
         status, _ = self.request('POST', '/api/reset/20.0', {'X-Odoo-Dashboard': '1'}, body='[1]')
         self.assertEqual(status, 400)
         self.assertEqual(FakeInstance.calls, [])
+
+    def test_install_archive_unarchive(self):
+        for action, call in (('install', ('install', ['sale'], True)), ('archive', ('archive',)),
+                             ('unarchive', ('unarchive',))):
+            self.assertEqual(self.post(f'/api/{action}/20.0')[0], 202)
+            self.wait_idle('20.0')
+            self.assertEqual(FakeInstance.calls[-1], call)
+
+    def test_add_version(self):
+        added = []
+
+        def add(workspace, version):
+            if version == 'saas-9.9':
+                raise instances.Stop('odoo and enterprise have no branch named saas-9.9.')
+            added.append(version)
+        with mock.patch.object(instances, 'add_version', add):
+            self.assertEqual(self.post('/api/add-version', {'version': ' saas-19.4 '})[0], 200)
+            status, body = self.post('/api/add-version', {'version': 'saas-9.9'})
+            self.assertEqual((status, json.loads(body)['error'][:26]), (409, 'odoo and enterprise have n'))
+            self.assertEqual(self.request('POST', '/api/add-version', body='{"version": "x"}')[0], 403)
+        self.assertEqual(added, ['saas-19.4'])
+        self.assertEqual(self.dash.done['saas-19.4'], 'Added. Install it to use it.')
+
+    def test_check_new_versions(self):
+        with mock.patch.object(instances, 'check_new_versions', lambda workspace: ['saas-20.2']):
+            self.dash.check_new_versions()
+        self.assertIn('automatically', self.dash.done['saas-20.2'])
+        with mock.patch.object(instances, 'check_new_versions', side_effect=instances.Stop('offline')):
+            self.dash.check_new_versions()  # logged, not raised
 
     def test_unknown_version_and_action(self):
         self.assertEqual(self.post('/api/start/9.0')[0], 409)

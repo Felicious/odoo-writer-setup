@@ -73,6 +73,11 @@
   .snapshots .label { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .snapshots small { color: var(--muted); }
   .check { display: flex; gap: 8px; align-items: flex-start; font-size: 14px; }
+  .more { margin-top: 28px; }
+  .more .muted { color: var(--muted); font-size: 14px; margin: 0 0 8px; }
+  #add { max-width: 360px; }
+  summary { cursor: pointer; font-weight: 600; }
+  details .snapshots { margin-top: 8px; }
 
   @media (max-width: 520px) {
     .version { grid-template-columns: 1fr; }
@@ -86,6 +91,21 @@
   <p class="intro">Start a version, then open it. Each version keeps its own database and its own login.</p>
   <p id="problem" role="alert" hidden></p>
   <div id="versions" aria-live="polite"><p class="intro">Loading…</p></div>
+  <section class="more" aria-labelledby="add-title">
+    <h2 id="add-title">Add a version</h2>
+    <p class="muted">Any branch of odoo and enterprise, such as <code>saas-19.4</code>. It gets the next free
+      port. New saas versions are added automatically once a day.</p>
+    <form id="add" class="row">
+      <input type="text" name="version" required pattern="(\d+\.\d|saas-\d+\.\d|master)"
+             placeholder="saas-19.4" aria-label="Version to add" autocomplete="off">
+      <button type="submit">Add</button>
+    </form>
+    <p id="add-problem" class="error" role="alert" hidden></p>
+  </section>
+  <details id="archived" class="more" hidden>
+    <summary></summary>
+    <ul class="snapshots"></ul>
+  </details>
 </main>
 <dialog id="dialog" aria-labelledby="dialog-title"></dialog>
 <script>
@@ -94,10 +114,14 @@ const LABELS = {
   'not installed': 'Not installed', archived: 'Archived',
   start: 'Starting…', stop: 'Stopping…', apps: 'Installing apps…', reset: 'Resetting…',
   snapshot: 'Saving a snapshot…', restore: 'Restoring a snapshot…', 'delete-snapshot': 'Deleting a snapshot…',
+  install: 'Installing… (downloads about 2.4 GB, takes a few minutes)', archive: 'Archiving…',
+  unarchive: 'Unarchiving…',
 };
 const list = document.getElementById('versions');
 const problem = document.getElementById('problem');
 const dialog = document.getElementById('dialog');
+const addForm = document.getElementById('add');
+const archived = document.getElementById('archived');
 
 function el(tag, attrs = {}, ...children) {
   const node = document.createElement(tag);
@@ -232,6 +256,17 @@ async function snapshotsDialog(v) {
   label.focus();
 }
 
+function archiveDialog(v) {
+  const installed = v.state !== 'not installed';
+  confirmDialog(`Archive ${v.version}?`,
+    installed
+      ? `${v.version} is hidden from the list, and its code and database are deleted, which frees about 2 GB. `
+        + 'The database is first saved as the snapshot “Before archiving”, and its snapshots are kept: '
+        + 'to come back, unarchive it, install it and restore that snapshot.'
+      : `${v.version} is hidden from the list. You can unarchive it at any time.`,
+    'Archive', () => act('archive', v.version));
+}
+
 function resetDialog(v) {
   const keep = el('input', { type: 'checkbox', checked: true });
   const reset = el('button', { type: 'button', class: 'danger', onclick: () => {
@@ -256,7 +291,9 @@ function row(v) {
   if (v.state === 'running' && !v.busy) {
     actions.append(el('a', { class: 'open', href: v.url, target: '_blank', rel: 'noopener' }, 'Open'));
   }
-  if (v.state === 'stopped') {
+  if (v.state === 'not installed') {
+    actions.append(el('button', { class: 'primary', onclick: () => act('install', v.version), disabled: v.busy }, 'Install'));
+  } else if (v.state === 'stopped') {
     actions.append(el('button', { onclick: () => act('start', v.version), disabled: v.busy }, 'Start'));
   } else if (v.state === 'running' || v.state === 'starting') {
     actions.append(el('button', { onclick: () => act('stop', v.version), disabled: v.busy }, 'Stop'));
@@ -269,14 +306,16 @@ function row(v) {
       ? el('a', { href: v.url, target: '_blank', rel: 'noopener' }, v.url.replace('http://', ''))
       : v.url.replace('http://', '')),
     actions);
+  const archive = el('button', { onclick: () => archiveDialog(v), disabled: v.busy }, 'Archive');
   if (installed) {
     card.append(el('div', { class: 'tools' },
       el('button', { onclick: () => appsDialog(v), disabled: v.busy }, 'Apps'),
       el('button', { onclick: () => snapshotsDialog(v), disabled: v.busy }, 'Snapshots'),
-      el('button', { onclick: () => resetDialog(v), disabled: v.busy }, 'Reset')));
+      el('button', { onclick: () => resetDialog(v), disabled: v.busy }, 'Reset'),
+      archive));
   } else {
-    card.append(el('p', { class: 'note' }, 'Install it once from a terminal: ',
-      el('code', {}, `python3 instances.py install ${v.version}`)));
+    if (!v.busy) card.append(el('p', { class: 'note' }, 'Install downloads about 2.4 GB and takes a few minutes.'));
+    card.append(el('div', { class: 'tools' }, archive));
   }
   if (v.error) {
     card.append(el('p', { class: 'error' }, v.error, ' Details in ', el('code', {}, v.log), '.'));
@@ -290,7 +329,13 @@ async function refresh() {
   try {
     const data = await getJson('/api/status');
     if (problem.dataset.offline) { showProblem(''); delete problem.dataset.offline; }
-    list.replaceChildren(...data.versions.filter(v => v.state !== 'archived').map(row));
+    list.replaceChildren(...data.versions.filter(v => v.state !== 'archived' || v.busy).map(row));
+    const hidden = data.versions.filter(v => v.state === 'archived' && !v.busy);
+    archived.hidden = hidden.length === 0;
+    archived.querySelector('summary').textContent = `Archived versions (${hidden.length})`;
+    archived.querySelector('ul').replaceChildren(...hidden.map(v => el('li', {},
+      el('div', {}, el('span', { class: 'label' }, v.version), el('small', {}, `Port ${v.port}`)),
+      el('button', { type: 'button', onclick: () => act('unarchive', v.version) }, 'Unarchive'))));
   } catch (error) {
     problem.dataset.offline = '1';
     showProblem(error instanceof TypeError
@@ -298,6 +343,28 @@ async function refresh() {
       : error.message);
   }
 }
+
+addForm.addEventListener('submit', async event => {
+  event.preventDefault();
+  const button = addForm.querySelector('button');
+  button.disabled = true;
+  button.textContent = 'Checking…';
+  try {
+    const response = await fetch('/api/add-version', {
+      method: 'POST', headers: { 'X-Odoo-Dashboard': '1', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ version: addForm.version.value }),
+    });
+    const message = response.ok ? '' : (await response.json()).error;
+    const addProblem = document.getElementById('add-problem');
+    addProblem.textContent = message;
+    addProblem.hidden = !message;
+    if (response.ok) addForm.reset();
+  } finally {
+    button.disabled = false;
+    button.textContent = 'Add';
+    refresh();
+  }
+});
 
 refresh();
 setInterval(refresh, 3000);

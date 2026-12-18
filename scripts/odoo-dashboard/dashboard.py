@@ -4,6 +4,8 @@ apps on them, and save and restore snapshots of their databases.
 
     python3 dashboard.py            then open http://odoo.localhost (or http://127.0.0.1:8060)
 
+Once a day (and when it starts), it adds the saas versions that are newer than those on the list.
+
 It serves dashboard.html and a small JSON API, on 127.0.0.1 only, and does every action through
 instances.py, the same code that Claude uses. Start and Stop run in the background, one action
 per version at a time; the page asks for the status every few seconds.
@@ -47,6 +49,9 @@ def names(params):
 
 # Each action: what it does, and the message shown when it worked.
 ACTIONS = {
+    'install': (lambda inst, p: inst.install(inst.apps, inst.demo), 'Installed.'),
+    'archive': (lambda inst, p: inst.archive(), None),
+    'unarchive': (lambda inst, p: inst.unarchive(), 'Unarchived. Install it to use it.'),
     'start': (lambda inst, p: inst.start(), None),
     'stop': (lambda inst, p: inst.stop(), None),
     'apps': (lambda inst, p: inst.install_apps(names(p)), 'Apps installed.'),
@@ -56,6 +61,7 @@ ACTIONS = {
     'delete-snapshot': (lambda inst, p: inst.delete_snapshot(text(p, 'id')), 'Snapshot deleted.'),
 }
 INSTALLED_CACHE_SECONDS = 30
+CHECK_NEW_EVERY = 24 * 3600
 
 
 class Dashboard:
@@ -100,6 +106,28 @@ class Dashboard:
                          'state': state, 'busy': busy, 'error': error, 'done': done,
                          'log': str(inst.log_file), 'apps': inst.apps})
         return {'versions': rows}
+
+    def add_version(self, version):
+        instances.add_version(self.workspace, version)
+        with self.lock:
+            self.done[version] = 'Added. Install it to use it.'
+
+    def check_new_versions(self):
+        try:
+            added = instances.check_new_versions(self.workspace)
+        except Stop as error:
+            print(f'Could not check for new versions: {error}', file=sys.stderr, flush=True)
+            return
+        with self.lock:
+            for version in added:
+                self.done[version] = 'New version, added automatically. Install it to use it.'
+        if added:
+            print(f'Added new versions: {", ".join(added)}', flush=True)
+
+    def check_new_versions_daily(self):
+        while True:
+            self.check_new_versions()
+            time.sleep(CHECK_NEW_EVERY)
 
     def instance(self, version):
         return instances.find(self.workspace, self.config(), version)
@@ -193,7 +221,8 @@ def make_handler(dashboard, port):
                 self.send_json(HTTPStatus.FORBIDDEN, {'error': 'Use the dashboard page.'})
                 return
             parts = self.path.strip('/').split('/')
-            if len(parts) != 3 or parts[0] != 'api' or parts[1] not in ACTIONS:
+            is_add = parts == ['api', 'add-version']
+            if not is_add and (len(parts) != 3 or parts[0] != 'api' or parts[1] not in ACTIONS):
                 self.send_json(HTTPStatus.NOT_FOUND, {'error': 'Not found.'})
                 return
             try:
@@ -205,6 +234,13 @@ def make_handler(dashboard, port):
                     raise ValueError
             except ValueError:
                 self.send_json(HTTPStatus.BAD_REQUEST, {'error': 'The request is not valid JSON.'})
+                return
+            if is_add:
+                try:
+                    dashboard.add_version(text(params, 'version').strip())
+                    self.send_json(HTTPStatus.OK, {'ok': True})
+                except Stop as error:
+                    self.send_json(HTTPStatus.CONFLICT, {'error': str(error)})
                 return
             error = dashboard.run(parts[1], parts[2], params)
             if error:
@@ -237,6 +273,7 @@ def main():
     if instances.port_in_use(port):
         sys.exit(f'ERROR: port {port} is already used. Is the dashboard already running?')
     server = ThreadingHTTPServer(('127.0.0.1', port), make_handler(dashboard, port))
+    threading.Thread(target=dashboard.check_new_versions_daily, daemon=True).start()
     print(f'Odoo dashboard: http://odoo.localhost (or http://127.0.0.1:{port})', flush=True)
     try:
         server.serve_forever()
