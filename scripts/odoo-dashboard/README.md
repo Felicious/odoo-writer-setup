@@ -25,7 +25,10 @@ the first time you run `instances.py`.
 python3 ~/Documents/odoo/odoo-writer-setup/scripts/odoo-dashboard/dashboard.py
 ```
 
-Then open http://odoo.localhost. Each version has **Start**, **Stop** and **Open**, and:
+Then open http://odoo.localhost. Each version has **Start**, **Stop** and **Open**. **Open** goes
+straight to the Odoo home screen, logged in as admin. The link holds a secret code that changes
+each time the version starts, so no other website can use it. Opened any other way, such as
+http://odoo19.localhost, Odoo shows its usual login page (admin, admin). Each version also has:
 
 - **Apps**: install apps, with their demo data. The version stops during the install and starts
   again after.
@@ -87,6 +90,8 @@ to install apps, or `--no-demo` to skip demo data.
 - Databases: `dashboard_odoo20`, `dashboard_odoo19`, `dashboard_saas_20_1`, and so on. The
   scripts only change databases they created.
 - Logs: `~/Documents/odoo/dashboard/logs/<name>.log`.
+- Login without a password: the add-on `addons/dashboard_autologin`, loaded by every dashboard
+  version but installed in no database.
 - Snapshots: `~/Documents/odoo/dashboard/snapshots/<name>/`. For 19.0 with Sales and
   Manufacturing, one snapshot takes about 17 MB and a few seconds.
 - Settings of each version (installed apps, demo data): `~/Documents/odoo/dashboard/instances.json`.

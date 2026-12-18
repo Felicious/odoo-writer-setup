@@ -289,7 +289,7 @@ function row(v) {
   const installed = v.state !== 'not installed';
   const actions = el('div', { class: 'actions' });
   if (v.state === 'running' && !v.busy) {
-    actions.append(el('a', { class: 'open', href: v.url, target: '_blank', rel: 'noopener' }, 'Open'));
+    actions.append(el('a', { class: 'open', href: v.open_url || v.url, target: '_blank', rel: 'noopener noreferrer' }, 'Open'));
   }
   if (v.state === 'not installed') {
     actions.append(el('button', { class: 'primary', onclick: () => act('install', v.version), disabled: v.busy }, 'Install'));

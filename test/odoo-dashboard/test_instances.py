@@ -35,8 +35,10 @@ elif sql.startswith('select value'):
     if dbs[db].get('odoo') is False:
         sys.exit('relation "ir_config_parameter" does not exist')
     print('1' if dbs[db].get('mark') else '')
-elif sql.startswith('insert'):
+elif sql.startswith('insert') and 'odoo_dashboard.managed' in sql:
     dbs[db]['mark'] = True
+elif sql.startswith('insert') and 'odoo_dashboard.login_token' in sql:
+    dbs[db]['token'] = re.findall(r"'([^']+)'", sql)[1]
 elif 'where application' in sql:
     for name in ('mrp', 'sale'):
         state = 'installed' if name in dbs[db].get('modules', []) else 'uninstalled'
@@ -470,6 +472,25 @@ class InstancesTest(unittest.TestCase):
             with mock.patch.dict(os.environ, {'FAKE_CADDY_FAIL': '1'}):
                 with self.assertRaisesRegex(instances.Stop, 'Caddy refused'):
                     instances.sync_addresses(config)
+
+    def test_login_token(self):
+        inst = self.installed()
+        self.assertEqual(inst.open_url(), inst.status_url())
+        inst.start()
+        token = self.db()['token']
+        self.assertGreaterEqual(len(token), 40)
+        self.assertEqual(inst.token_file.read_text().strip(), token)
+        self.assertEqual(oct(inst.token_file.stat().st_mode & 0o777), '0o600')
+        self.assertTrue(inst.open_url().endswith(f'/dashboard/login?token={token}'))
+        args = self.odoo_calls()[-1]
+        self.assertIn('--load=base,web,dashboard_autologin', args)
+        self.assertTrue(any(a.startswith('--addons-path=') and a.endswith('/addons') for a in args))
+        inst.stop()
+        self.assertFalse(inst.token_file.exists())
+        (inst.code.root / 'odoo' / 'addons' / 'rpc').mkdir(parents=True)
+        inst.start()
+        self.assertNotEqual(self.db()['token'], token)
+        self.assertIn('--load=base,rpc,web,dashboard_autologin', self.odoo_calls()[-1])
 
     def test_proxy_mode(self):
         self.fake_code()

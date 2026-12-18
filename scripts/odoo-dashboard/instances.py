@@ -39,6 +39,11 @@ copy and database (about 2 GB). Its snapshots are kept: after Unarchive and Inst
 New saas versions: check-new adds every saas branch of odoo and enterprise that is newer than the
 newest saas version on the list. The dashboard runs it once a day.
 
+Open, without the login page: start loads the add-on in addons/dashboard_autologin (as a
+server-wide module, so no database contains it) and writes a new random token in the database and
+in dashboard/run/<name>.token. http://<address>/dashboard/login?token=<token> logs the browser in
+as admin. Without the right token, it shows the usual login page.
+
 This script only touches what it made: version folders made by odoo_versions.py, databases
 marked as dashboard databases, and Odoo processes it started (it checks their command line).
 """
@@ -48,6 +53,7 @@ import fcntl
 import json
 import os
 import re
+import secrets
 import shutil
 import signal
 import socket
@@ -71,6 +77,8 @@ DEFAULT_VERSIONS = [
 ]
 BASE_APPS = ['web_enterprise']
 MARK = 'odoo_dashboard.managed'
+TOKEN_KEY = 'odoo_dashboard.login_token'
+ADDONS = Path(__file__).resolve().parent / 'addons'
 START_TIMEOUT = 300
 STOP_TIMEOUT = 60
 ODOO_TIMEOUT = 3600
@@ -139,6 +147,7 @@ class Instance:
         state = workspace / 'dashboard'
         self.log_file = state / 'logs' / f'{self.name}.log'
         self.pid_file = state / 'run' / f'{self.name}.pid'
+        self.token_file = state / 'run' / f'{self.name}.token'
         self.snapshot_dir = state / 'snapshots' / self.name
         self.filestore = FILESTORE / self.database
 
@@ -191,6 +200,27 @@ class Instance:
     def status_url(self):
         return f'http://{self.name}.localhost' if addresses_enabled() else f'http://127.0.0.1:{self.port}'
 
+    def open_url(self):
+        """The address that opens Odoo already logged in, while it runs."""
+        try:
+            token = self.token_file.read_text().strip()
+        except OSError:
+            return self.status_url()
+        return f'{self.status_url()}/dashboard/login?token={token}'
+
+    def new_login_token(self):
+        token = secrets.token_urlsafe(32)
+        psql(self.database, f"insert into ir_config_parameter (key, value) values ('{TOKEN_KEY}', '{token}') "
+                            f"on conflict (key) do update set value = '{token}'")
+        self.token_file.parent.mkdir(parents=True, exist_ok=True)
+        self.token_file.touch(mode=0o600)
+        self.token_file.write_text(token + '\n')
+
+    def server_wide_modules(self):
+        """Odoo's default server-wide modules (base,web; also rpc from 19.0), and the autologin add-on."""
+        defaults = ['base', 'rpc', 'web'] if (self.code.root / 'odoo' / 'addons' / 'rpc').is_dir() else ['base', 'web']
+        return ','.join(defaults + ['dashboard_autologin'])
+
     def status(self):
         if self.archived:
             state = 'archived'
@@ -209,7 +239,7 @@ class Instance:
 
     def odoo_args(self, *extra):
         return [self.code.python, 'odoo-bin', '-d', self.database, f'--db-filter=^{self.database}$',
-                '--addons-path=addons,../enterprise', *extra]
+                f'--addons-path=addons,../enterprise,{ADDONS}', *extra]
 
     def run_odoo(self, *extra, what):
         """Run Odoo until it exits (install, update), with its output in the log file."""
@@ -297,10 +327,11 @@ class Instance:
             raise Stop(f'Port {self.port} is already used by another program. Stop it first.')
         self.log_file.parent.mkdir(parents=True, exist_ok=True)
         self.pid_file.parent.mkdir(parents=True, exist_ok=True)
+        self.new_login_token()
         with open(self.log_file, 'a') as out:
             proc = subprocess.Popen(
                 self.odoo_args('--http-interface=127.0.0.1', '--proxy-mode', f'--http-port={self.port}',
-                               f'--gevent-port={self.port + 1000}'),
+                               f'--gevent-port={self.port + 1000}', f'--load={self.server_wide_modules()}'),
                 cwd=self.code.root / 'odoo', stdout=out, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
                 start_new_session=True)
         self.pid_file.write_text(f'{proc.pid}\n')
@@ -330,6 +361,7 @@ class Instance:
             if not alive(pid):
                 break
         self.pid_file.unlink(missing_ok=True)
+        self.token_file.unlink(missing_ok=True)
         return {**self.status(), 'stopped': True}
 
     def update(self):

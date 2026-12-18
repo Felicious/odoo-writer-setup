@@ -103,6 +103,7 @@ class Dashboard:
                 busy, error, done = (self.busy.get(inst.version), self.errors.get(inst.version),
                                      self.done.get(inst.version))
             rows.append({'version': inst.version, 'port': inst.port, 'url': inst.status_url(),
+                         'open_url': inst.open_url() if state == 'running' else None,
                          'state': state, 'busy': busy, 'error': error, 'done': done,
                          'log': str(inst.log_file), 'apps': inst.apps})
         return {'versions': rows}

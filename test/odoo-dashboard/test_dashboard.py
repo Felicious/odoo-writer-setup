@@ -39,6 +39,9 @@ class FakeInstance:
     def status_url(self):
         return f'http://odoo{self.version}.localhost'
 
+    def open_url(self):
+        return self.status_url() + '/dashboard/login?token=secret'
+
     def start(self):
         self.gate.wait(5)
         if self.version == '20.0' and 'fail' in self.running:
@@ -151,6 +154,7 @@ class DashboardTest(unittest.TestCase):
         FakeInstance.gate.set()
         self.wait_idle('20.0')
         self.assertEqual(self.states()['20.0'], ('running', None))
+        self.assertEqual(self.row('20.0')['open_url'], 'http://odoo20.0.localhost/dashboard/login?token=secret')
         self.assertEqual(self.post('/api/stop/20.0')[0], 202)
         self.wait_idle('20.0')
         self.assertEqual(self.states()['20.0'], ('stopped', None))
