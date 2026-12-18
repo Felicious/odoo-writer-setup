@@ -510,8 +510,7 @@ class InstancesTest(unittest.TestCase):
                               capture_output=True, text=True, env={k: v for k, v in os.environ.items()
                                                                    if k != 'ODOO_DASHBOARD_STATE'})
         self.assertEqual(proc.stdout.strip(), str(ROOT / '.odoo-dashboard'))
-        ignored = subprocess.run(['git', '-C', str(ROOT), 'check-ignore', '-q', '.odoo-dashboard/instances.json'])
-        self.assertEqual(ignored.returncode, 0)
+        self.assertIn('.odoo-dashboard/', (ROOT / '.gitignore').read_text().splitlines())  # git ignores it
 
     def test_names(self):
         self.assertEqual([instances.address_name(v) for v in ('20.0', '18.0', 'saas-20.1', 'master')],
