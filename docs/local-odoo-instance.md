@@ -124,8 +124,10 @@ The terminal shows the command prompt again when Odoo has stopped. Your database
 > If you closed that terminal or can't find it, stop Odoo from any terminal with:
 >
 > ```bash
-> pkill -f odoo-bin
+> pkill -f "odoo-bin -d odoo20 "
 > ```
+>
+> This stops only the Odoo that uses the `odoo20` database. Don't run `pkill -f odoo-bin`: it stops every copy of Odoo on your laptop, including ones that Claude started for other tasks.
 
 ## Load demo data
 
@@ -188,7 +190,7 @@ Then start Odoo again. Your databases and their data are kept, and older version
 
 ### `Address already in use`
 
-Another copy of Odoo is already running. Find its terminal and press **Ctrl+C**, or run `pkill -f odoo-bin`.
+Another copy of Odoo is already running. Find its terminal and press **Ctrl+C**, or [stop it from any terminal](#stop-odoo).
 
 To run two versions at the same time on purpose, give the second one a different port by adding `--http-port=8070` to its command. Then open it at http://localhost:8070.
 
