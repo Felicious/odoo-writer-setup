@@ -39,6 +39,8 @@ elif sql.startswith('insert') and 'odoo_dashboard.managed' in sql:
     dbs[db]['mark'] = True
 elif sql.startswith('insert') and 'odoo_dashboard.login_token' in sql:
     dbs[db]['token'] = re.findall(r"'([^']+)'", sql)[1]
+elif 'from ir_model_data d join res_users' in sql:
+    print('\n'.join(dbs[db].get('users', ['user_admin', 'user_demo', 'demo_user0'])))
 elif 'where application' in sql:
     for name in ('mrp', 'sale'):
         state = 'installed' if name in dbs[db].get('modules', []) else 'uninstalled'
@@ -491,6 +493,16 @@ class InstancesTest(unittest.TestCase):
         inst.start()
         self.assertNotEqual(self.db()['token'], token)
         self.assertIn('--load=base,rpc,web,dashboard_autologin', self.odoo_calls()[-1])
+
+    def test_open_as_users(self):
+        inst = self.installed()
+        self.assertEqual(inst.login_users(), ['admin', 'demo', 'portal'])
+        self.edit_db(users=['user_admin', 'user_light'])
+        self.assertEqual(inst.login_users(), ['admin', 'light'])
+        inst.start()
+        token = self.db()['token']
+        self.assertTrue(inst.open_url().endswith(f'?token={token}'))
+        self.assertTrue(inst.open_url('light').endswith(f'?token={token}&user=light'))
 
     def test_proxy_mode(self):
         self.fake_code()

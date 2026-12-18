@@ -41,6 +41,17 @@
   .tools button:hover:not(:disabled) { text-decoration: underline; }
   button, .open { font: inherit; font-size: 14px; padding: 6px 14px; border-radius: 6px; cursor: pointer;
                   border: 1px solid var(--line); background: var(--card); color: var(--text); text-decoration: none; }
+  .split { position: relative; display: flex; }
+  .split .open { border-radius: 6px 0 0 6px; }
+  .split .more-users { border-radius: 0 6px 6px 0; padding: 6px 8px; margin-left: 1px;
+                       background: var(--accent); border-color: var(--accent); color: var(--accent-text); }
+  .users { position: absolute; right: 0; top: calc(100% + 4px); z-index: 5; min-width: 260px; padding: 4px 0;
+           background: var(--card); border: 1px solid var(--line); border-radius: 8px;
+           box-shadow: 0 6px 20px rgb(0 0 0 / .15); }
+  .users a { display: block; padding: 6px 12px; color: var(--text); text-decoration: none; font-size: 14px; }
+  .users a:hover, .users a:focus-visible { background: var(--bg); }
+  .users small { color: var(--muted); }
+  .users p { margin: 4px 12px 2px; color: var(--muted); font-size: 12px; }
   .open, .primary { background: var(--accent); border-color: var(--accent); color: var(--accent-text); }
   .danger { background: var(--bad); border-color: var(--bad); color: #fff; }
   button:disabled { opacity: .5; cursor: default; }
@@ -122,6 +133,11 @@ const problem = document.getElementById('problem');
 const dialog = document.getElementById('dialog');
 const addForm = document.getElementById('add');
 const archived = document.getElementById('archived');
+const USER_LABELS = {
+  admin: ['admin', 'administrator'], demo: ['demo', 'internal user'],
+  light: ['light', 'internal user, basic access'], portal: ['portal', 'portal user'],
+};
+let usersMenuOf = null;  // the version whose "Open as" menu is open, kept across refreshes
 
 function el(tag, attrs = {}, ...children) {
   const node = document.createElement(tag);
@@ -289,7 +305,26 @@ function row(v) {
   const installed = v.state !== 'not installed';
   const actions = el('div', { class: 'actions' });
   if (v.state === 'running' && !v.busy) {
-    actions.append(el('a', { class: 'open', href: v.open_url || v.url, target: '_blank', rel: 'noopener noreferrer' }, 'Open'));
+    const open = el('a', { class: 'open', href: v.open_url || v.url, target: '_blank', rel: 'noopener noreferrer' }, 'Open');
+    const users = Object.entries(v.open_urls || {});
+    if (users.length > 1) {
+      const menuOpen = usersMenuOf === v.version;
+      const toggle = el('button', { type: 'button', class: 'more-users', 'aria-label': `Open ${v.version} as another user`,
+        'aria-haspopup': 'true', 'aria-expanded': String(menuOpen),
+        onclick: event => { event.stopPropagation(); usersMenuOf = menuOpen ? null : v.version; refresh(); } }, '▾');
+      const split = el('div', { class: 'split' }, open, toggle);
+      if (menuOpen) {
+        split.append(el('div', { class: 'users', role: 'menu' },
+          el('p', {}, 'Open as'),
+          ...users.map(([user, url]) => el('a', { role: 'menuitem', href: url, target: '_blank', rel: 'noopener noreferrer',
+            onclick: () => { usersMenuOf = null; refresh(); } },
+            USER_LABELS[user][0], ' ', el('small', {}, `(${USER_LABELS[user][1]})`))),
+          el('p', {}, 'This logs out the other user of this version in this browser.')));
+      }
+      actions.append(split);
+    } else {
+      actions.append(open);
+    }
   }
   if (v.state === 'not installed') {
     actions.append(el('button', { class: 'primary', onclick: () => act('install', v.version), disabled: v.busy }, 'Install'));
@@ -343,6 +378,11 @@ async function refresh() {
       : error.message);
   }
 }
+
+document.addEventListener('click', () => { if (usersMenuOf) { usersMenuOf = null; refresh(); } });
+document.addEventListener('keydown', event => {
+  if (event.key === 'Escape' && usersMenuOf) { usersMenuOf = null; refresh(); }
+});
 
 addForm.addEventListener('submit', async event => {
   event.preventDefault();

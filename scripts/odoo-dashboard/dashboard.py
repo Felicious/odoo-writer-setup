@@ -74,6 +74,7 @@ class Dashboard:
         self.errors = {}     # version -> message of the last failed action
         self.done = {}       # version -> message of the last action that worked
         self.installed = {}  # version -> (checked at, installed?)
+        self.users = {}      # version -> (PID of its Odoo, users Open can log in as)
 
     def config(self):
         config = instances.load_config(self.workspace)
@@ -86,6 +87,18 @@ class Dashboard:
             value = inst.is_installed()
             self.installed[inst.version] = (time.monotonic(), value)
         return value
+
+    def open_urls(self, inst):
+        """Open links per user, read once per run of Odoo (Reset, Restore and Apps restart it)."""
+        pid = inst.pid()
+        cached_pid, users = self.users.get(inst.version, (None, []))
+        if cached_pid != pid:
+            try:
+                users = inst.login_users()
+            except Stop:
+                users = ['admin']
+            self.users[inst.version] = (pid, users)
+        return {user: inst.open_url(user) for user in users}
 
     def status(self):
         rows = []
@@ -104,6 +117,7 @@ class Dashboard:
                                      self.done.get(inst.version))
             rows.append({'version': inst.version, 'port': inst.port, 'url': inst.status_url(),
                          'open_url': inst.open_url() if state == 'running' else None,
+                         'open_urls': self.open_urls(inst) if state == 'running' else {},
                          'state': state, 'busy': busy, 'error': error, 'done': done,
                          'log': str(inst.log_file), 'apps': inst.apps})
         return {'versions': rows}

@@ -28,7 +28,22 @@ python3 ~/Documents/odoo/odoo-writer-setup/scripts/odoo-dashboard/dashboard.py
 Then open http://odoo.localhost. Each version has **Start**, **Stop** and **Open**. **Open** goes
 straight to the Odoo home screen, logged in as admin. The link holds a secret code that changes
 each time the version starts, so no other website can use it. Opened any other way, such as
-http://odoo19.localhost, Odoo shows its usual login page (admin, admin). Each version also has:
+http://odoo19.localhost, Odoo shows its usual login page (admin, admin).
+
+The **▾** next to **Open** opens the version as another user of the demo data:
+
+| User | Who |
+| --- | --- |
+| admin | administrator |
+| demo | internal user |
+| light | internal user with basic access only (20.0 and later) |
+| portal | portal user (opens the portal if the Portal app is installed) |
+
+Each address holds one login per browser, so opening a version as demo logs out admin there. To
+use two users side by side, open one of them in a private window. demo and light only see the
+apps that are installed: in a database without apps, their home screen is empty.
+
+Each version also has:
 
 - **Apps**: install apps, with their demo data. The version stops during the install and starts
   again after.

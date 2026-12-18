@@ -79,6 +79,8 @@ BASE_APPS = ['web_enterprise']
 MARK = 'odoo_dashboard.managed'
 TOKEN_KEY = 'odoo_dashboard.login_token'
 ADDONS = Path(__file__).resolve().parent / 'addons'
+# The users Open can log in as (see addons/dashboard_autologin): name -> XML id in module base.
+LOGIN_USERS = {'admin': 'user_admin', 'demo': 'user_demo', 'light': 'user_light', 'portal': 'demo_user0'}
 START_TIMEOUT = 300
 STOP_TIMEOUT = 60
 ODOO_TIMEOUT = 3600
@@ -200,13 +202,22 @@ class Instance:
     def status_url(self):
         return f'http://{self.name}.localhost' if addresses_enabled() else f'http://127.0.0.1:{self.port}'
 
-    def open_url(self):
-        """The address that opens Odoo already logged in, while it runs."""
+    def open_url(self, user='admin'):
+        """The address that opens Odoo already logged in as user, while it runs."""
         try:
             token = self.token_file.read_text().strip()
         except OSError:
             return self.status_url()
-        return f'{self.status_url()}/dashboard/login?token={token}'
+        suffix = '' if user == 'admin' else f'&user={user}'
+        return f'{self.status_url()}/dashboard/login?token={token}{suffix}'
+
+    def login_users(self):
+        """The users of LOGIN_USERS that this database has (demo and portal need demo data)."""
+        names = ','.join(f"'{xmlid}'" for xmlid in LOGIN_USERS.values())
+        found = psql(self.database, "select d.name from ir_model_data d join res_users u on u.id = d.res_id "
+                                    f"where d.module = 'base' and d.model = 'res.users' and d.name in ({names}) "
+                                    "and u.active").split()
+        return [user for user, xmlid in LOGIN_USERS.items() if xmlid in found]
 
     def new_login_token(self):
         token = secrets.token_urlsafe(32)

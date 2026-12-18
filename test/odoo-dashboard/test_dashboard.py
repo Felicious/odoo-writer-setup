@@ -39,8 +39,12 @@ class FakeInstance:
     def status_url(self):
         return f'http://odoo{self.version}.localhost'
 
-    def open_url(self):
-        return self.status_url() + '/dashboard/login?token=secret'
+    def open_url(self, user='admin'):
+        return self.status_url() + '/dashboard/login?token=secret' + ('' if user == 'admin' else f'&user={user}')
+
+    def login_users(self):
+        self.calls.append(('login_users',))
+        return ['admin', 'demo']
 
     def start(self):
         self.gate.wait(5)
@@ -155,6 +159,10 @@ class DashboardTest(unittest.TestCase):
         self.wait_idle('20.0')
         self.assertEqual(self.states()['20.0'], ('running', None))
         self.assertEqual(self.row('20.0')['open_url'], 'http://odoo20.0.localhost/dashboard/login?token=secret')
+        self.assertEqual(self.row('20.0')['open_urls'], {
+            'admin': 'http://odoo20.0.localhost/dashboard/login?token=secret',
+            'demo': 'http://odoo20.0.localhost/dashboard/login?token=secret&user=demo'})
+        self.assertEqual(FakeInstance.calls.count(('login_users',)), 1)  # read once per run of Odoo
         self.assertEqual(self.post('/api/stop/20.0')[0], 202)
         self.wait_idle('20.0')
         self.assertEqual(self.states()['20.0'], ('stopped', None))
