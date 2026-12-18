@@ -132,9 +132,11 @@ class InstancesTest(unittest.TestCase):
         self.pg.write_text('{}')
         self.calls = self.tmp / 'calls.txt'
         self.calls.touch()
-        env = {'PATH': f'{bin_dir}:{os.environ["PATH"]}', 'FAKE_PG': str(self.pg), 'FAKE_CALLS': str(self.calls)}
+        env = {'PATH': f'{bin_dir}:{os.environ["PATH"]}', 'FAKE_PG': str(self.pg), 'FAKE_CALLS': str(self.calls),
+               'ODOO_DASHBOARD_STATE': str(self.tmp / 'work' / '.odoo-dashboard')}  # also for the processes it starts
         for patcher in (mock.patch.dict(os.environ, env),
-                        mock.patch.object(instances, 'FILESTORE', self.tmp / 'filestore')):
+                        mock.patch.object(instances, 'FILESTORE', self.tmp / 'filestore'),
+                        mock.patch.object(instances, 'STATE_DIR', self.tmp / 'work' / '.odoo-dashboard')):
             patcher.start()
             self.addCleanup(patcher.stop)
         self.ports = free_ports(2)
@@ -500,6 +502,17 @@ class InstancesTest(unittest.TestCase):
         self.assertFalse(instances.answers(test['port']))
         self.assertEqual(instances.list_tests(self.work), [])
 
+    def test_state_in_the_setup_folder(self):
+        self.assertEqual(instances.STATE_DIR.name, '.odoo-dashboard')
+        script = ROOT / 'scripts' / 'odoo-dashboard' / 'instances.py'
+        proc = subprocess.run([sys.executable, '-I', '-c', 'import sys; sys.path.insert(0, sys.argv[1]); '
+                               'import instances; print(instances.STATE_DIR)', str(script.parent)],
+                              capture_output=True, text=True, env={k: v for k, v in os.environ.items()
+                                                                   if k != 'ODOO_DASHBOARD_STATE'})
+        self.assertEqual(proc.stdout.strip(), str(ROOT / '.odoo-dashboard'))
+        ignored = subprocess.run(['git', '-C', str(ROOT), 'check-ignore', '-q', '.odoo-dashboard/instances.json'])
+        self.assertEqual(ignored.returncode, 0)
+
     def test_names(self):
         self.assertEqual([instances.address_name(v) for v in ('20.0', '18.0', 'saas-20.1', 'master')],
                          ['odoo20', 'odoo18', 'saas-20-1', 'master'])
@@ -508,7 +521,8 @@ class InstancesTest(unittest.TestCase):
 
     def test_default_config(self):
         work = self.tmp / 'fresh'
-        config = instances.load_config(work)
+        with mock.patch.object(instances, 'STATE_DIR', work / '.odoo-dashboard'):
+            config = instances.load_config(work)
         self.assertEqual([(v['version'], v['port']) for v in config['versions']],
                          [('20.0', 8061), ('master', 8062), ('19.0', 8063), ('18.0', 8064), ('saas-20.1', 8065)])
         self.assertTrue((work / '.odoo-dashboard' / 'instances.json').exists())

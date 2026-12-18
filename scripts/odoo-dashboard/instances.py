@@ -30,8 +30,8 @@ Quick tests (for Claude's workflows: a throwaway copy of a version, deleted when
     instances.py test-stop <id>                      stop a quick test and delete its database
     instances.py template <version>                  build the template now (test does it if needed)
 
-The list of versions is in ~/Documents/odoo/.odoo-dashboard/instances.json, with the logs and the
-PID and token files. Snapshots are in ~/Documents/odoo/snapshots/<name>/. It is created with the
+The list of versions is in .odoo-dashboard/instances.json in the odoo-writer-setup folder (ignored
+by git), with the logs and the PID and token files. Snapshots are in ~/Documents/odoo/snapshots/<name>/. It is created with the
 team's defaults the first time. Each version runs from its own code copy in
 ~/Documents/odoo/versions/<version>/ (see odoo_versions.py), never from the main odoo and
 enterprise folders, and uses its own database, named dashboard_<name>.
@@ -127,13 +127,15 @@ NEED_TEST_APPS = ('Quick tests need the apps the writer tests with most (2 to 5,
 SNAPSHOT_ID = re.compile(r'^\d{8}-\d{6}(-\d+)?$')
 MODULE_NAME = re.compile(r'^[a-z0-9_]+$')
 AUTOMATIC = 'Automatic, before '
+STATE_DIR = Path(os.environ.get('ODOO_DASHBOARD_STATE', Path(__file__).resolve().parents[2] / '.odoo-dashboard'))
 CADDY_MAIN = Path('/etc/caddy/Caddyfile')
 CADDY_FILE = Path(os.environ.get('ODOO_DASHBOARD_CADDY_FILE', '/etc/caddy/odoo-dashboard.caddy'))
 
 
-def state_dir(workspace):
-    """The dashboard's own files: instances.json, logs, PID and token files."""
-    return workspace / '.odoo-dashboard'
+def state_dir():
+    """The dashboard's own files: instances.json, logs, PID and token files. In the
+    odoo-writer-setup folder (ignored by git), or where ODOO_DASHBOARD_STATE says."""
+    return STATE_DIR
 
 
 def is_unstable(version):
@@ -199,7 +201,7 @@ class Instance:
         self.name = name or address_name(self.version)
         self.database = 'dashboard_' + self.name.replace('-', '_')
         self.code = Version(workspace, self.version)
-        state = state_dir(workspace)
+        state = state_dir()
         self.log_file = state / 'logs' / f'{self.name}.log'
         self.pid_file = state / 'run' / f'{self.name}.pid'
         self.token_file = state / 'run' / f'{self.name}.token'
@@ -699,7 +701,7 @@ class Instance:
 
 def change_config(workspace, change):
     """Change instances.json with change(config), safely if two actions run at once."""
-    path = state_dir(workspace) / 'instances.json'
+    path = state_dir() / 'instances.json'
     load_config(workspace)  # creates it the first time
     with open(path.with_suffix('.lock'), 'w') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
@@ -812,7 +814,7 @@ def move_to_newer(workspace, version):
 
 def lock(workspace, name):
     """An exclusive lock, held until the returned file is closed (use it in a with block)."""
-    path = state_dir(workspace) / 'run' / f'{name}.lock'
+    path = state_dir() / 'run' / f'{name}.lock'
     path.parent.mkdir(parents=True, exist_ok=True)
     handle = open(path, 'w')
     fcntl.flock(handle, fcntl.LOCK_EX)
@@ -980,7 +982,7 @@ def sync_addresses(config):
 
 
 def load_config(workspace):
-    path = state_dir(workspace) / 'instances.json'
+    path = state_dir() / 'instances.json'
     if not path.exists():
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps({'dashboard_port': DASHBOARD_PORT, 'versions': DEFAULT_VERSIONS}, indent=2) + '\n')

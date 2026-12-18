@@ -19,8 +19,8 @@ Each version has its own address, so you can stay logged in to several versions 
 addresses need Caddy, which `setup.sh` installs. Without it, use `http://127.0.0.1:<port>`, and
 only one version at a time keeps you logged in.
 
-The list is in `~/Documents/odoo/.odoo-dashboard/instances.json`. It's created with these defaults
-the first time you run `instances.py`. master is marked **Unstable**: it changes every day and can
+The list is in `.odoo-dashboard/instances.json`, at the top of this repo (git ignores it). It's
+created with these defaults the first time you run `instances.py`. master is marked **Unstable**: it changes every day and can
 break.
 
 ## Dashboard
@@ -147,12 +147,13 @@ to install apps, or `--no-demo` to skip demo data.
   `enterprise` folders are never used or changed.
 - Databases: `dashboard_odoo20`, `dashboard_odoo19`, `dashboard_saas_20_1`, and so on. The
   scripts only change databases they created.
-- Logs: `~/Documents/odoo/.odoo-dashboard/logs/<name>.log`.
+- Logs: `.odoo-dashboard/logs/<name>.log`, at the top of this repo.
 - Login without a password: the add-on `addons/dashboard_autologin`, loaded by every dashboard
   version but installed in no database.
 - Snapshots: `~/Documents/odoo/snapshots/<name>/`. For 19.0 with Sales and
   Manufacturing, one snapshot takes about 17 MB and a few seconds.
-- Settings of each version (installed apps, demo data): `~/Documents/odoo/.odoo-dashboard/instances.json`.
+- Settings of each version (installed apps, demo data): `.odoo-dashboard/instances.json`, at the
+  top of this repo.
 - Addresses: `/etc/caddy/odoo-dashboard.caddy`. `instances.py` rewrites it each time it runs, so
   don't edit it by hand.
 
