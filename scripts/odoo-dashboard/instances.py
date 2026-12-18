@@ -7,6 +7,12 @@
     instances.py start <version>                     start it in the background
     instances.py stop <version>                      stop it
     instances.py update <version>                    get the latest code and update the database
+    instances.py apps <version> [--install a,b]      list the apps, or install some
+    instances.py reset <version> [--no-apps]         delete the database and create it again
+    instances.py snapshots <version>                 list the saved snapshots
+    instances.py snapshot <version> [--label text]   save the database and its files
+    instances.py restore <version> <id>              go back to a snapshot
+    instances.py delete-snapshot <version> <id>      delete a snapshot
 
 The list of versions is in ~/Documents/odoo/dashboard/instances.json. It is created with the
 team's defaults the first time. Each version runs from its own code copy in
@@ -17,13 +23,21 @@ Each version also gets an address with no port, such as http://odoo20.localhost:
 by setup.sh) forwards it to the version's port. This script writes Caddy's list of addresses,
 /etc/caddy/odoo-dashboard.caddy, whenever it runs. Without Caddy, use http://127.0.0.1:<port>.
 
+Reset and Restore first save an automatic snapshot of the current database (only the latest one
+is kept), so a click by mistake can be undone with Restore.
+
+Each version's settings are kept in instances.json: "apps" (the apps installed with this script,
+which Reset installs again) and "demo" (false if it was installed without demo data).
+
 This script only touches what it made: version folders made by odoo_versions.py, databases
 marked as dashboard databases, and Odoo processes it started (it checks their command line).
 """
 
 import argparse
+import fcntl
 import json
 import os
+import re
 import shutil
 import signal
 import socket
@@ -50,6 +64,10 @@ MARK = 'odoo_dashboard.managed'
 START_TIMEOUT = 300
 STOP_TIMEOUT = 60
 ODOO_TIMEOUT = 3600
+FILESTORE = Path.home() / '.local' / 'share' / 'Odoo' / 'filestore'
+SNAPSHOT_ID = re.compile(r'^\d{8}-\d{6}(-\d+)?$')
+MODULE_NAME = re.compile(r'^[a-z0-9_]+$')
+AUTOMATIC = 'Automatic, before '
 CADDY_MAIN = Path('/etc/caddy/Caddyfile')
 CADDY_FILE = Path(os.environ.get('ODOO_DASHBOARD_CADDY_FILE', '/etc/caddy/odoo-dashboard.caddy'))
 
@@ -62,7 +80,7 @@ def address_name(version):
 
 
 def psql(db, sql):
-    proc = subprocess.run(['psql', '-X', '-d', db, '-tAc', sql], capture_output=True, text=True)
+    proc = subprocess.run(['psql', '-X', '-d', db, '-F', '\x1f', '-tAc', sql], capture_output=True, text=True)
     if proc.returncode:
         raise Stop(f'PostgreSQL refused a query on {db}: {proc.stderr.strip()}')
     return proc.stdout.strip()
@@ -101,6 +119,7 @@ def answers(port):
 class Instance:
     def __init__(self, workspace, entry):
         self.workspace = workspace
+        self.entry = entry
         self.version = entry['version']
         self.port = entry['port']
         self.archived = entry.get('archived', False)
@@ -110,6 +129,24 @@ class Instance:
         state = workspace / 'dashboard'
         self.log_file = state / 'logs' / f'{self.name}.log'
         self.pid_file = state / 'run' / f'{self.name}.pid'
+        self.snapshot_dir = state / 'snapshots' / self.name
+        self.filestore = FILESTORE / self.database
+
+    @property
+    def apps(self):
+        return self.entry.get('apps', [])
+
+    @property
+    def demo(self):
+        return self.entry.get('demo', True)
+
+    def code_commits(self):
+        state = self.code.state()
+        return {'odoo': state.get('odoo'), 'enterprise': state.get('enterprise')}
+
+    def save_settings(self, **changes):
+        self.entry.update(changes)
+        update_entry(self.workspace, self.version, changes)
 
     # --- what exists ---
 
@@ -155,7 +192,8 @@ class Instance:
             state = 'stopped'
         return {'version': self.version, 'name': self.name, 'port': self.port,
                 'url': self.status_url(), 'address': f'{self.name}.localhost',
-                'database': self.database, 'state': state, 'log': str(self.log_file)}
+                'database': self.database, 'state': state, 'log': str(self.log_file),
+                'apps': self.apps, 'demo': self.demo}
 
     # --- running Odoo ---
 
@@ -211,6 +249,7 @@ class Instance:
                 raise
         psql(self.database, f"insert into ir_config_parameter (key, value) values ('{MARK}', '1') "
                             "on conflict (key) do update set value = '1'")
+        self.save_settings(apps=[a for a in dict.fromkeys(apps) if a not in BASE_APPS], demo=demo)
         return {**self.status(), 'installed': True}
 
     def start(self):
@@ -274,6 +313,179 @@ class Instance:
         return result
 
 
+    def check_installed(self):
+        self.check_active()
+        if not self.is_installed():
+            raise Stop(f'{self.version} is not installed. Install it first.')
+
+    def while_stopped(self, action):
+        """Stop Odoo if it runs, do the action, and start Odoo again if it was running."""
+        was_running = bool(self.pid())
+        if was_running:
+            self.stop()
+        result = action()
+        if was_running:
+            result = {**result, **self.start()}
+        return result
+
+    # --- apps ---
+
+    def list_apps(self):
+        """The apps (application modules) of this version, with their state."""
+        self.check_installed()
+        rows = psql(self.database, "select name, coalesce(shortdesc->>'en_US', name), state "
+                                   "from ir_module_module where application order by 2")
+        apps = []
+        for line in rows.splitlines():
+            name, title, state = line.split('\x1f')
+            apps.append({'name': name, 'title': title, 'installed': state == 'installed'})
+        return apps
+
+    def install_apps(self, apps):
+        self.check_installed()
+        apps = list(dict.fromkeys(apps))
+        bad = [a for a in apps if not MODULE_NAME.match(a)]
+        if bad or not apps:
+            raise Stop(f'Not an app name: {", ".join(bad)}.' if bad else 'Choose at least one app.')
+        found = psql(self.database, "select name from ir_module_module where name in (%s)"
+                     % ','.join(f"'{a}'" for a in apps)).split()
+        missing = [a for a in apps if a not in found]
+        if missing:
+            raise Stop(f'{self.version} has no app named {", ".join(missing)}.')
+
+        def install():
+            self.run_odoo('-i', ','.join(apps), what='Installing apps on')
+            self.save_settings(apps=list(dict.fromkeys(self.apps + apps)))
+            return {**self.status(), 'installed_apps': apps}
+        return self.while_stopped(install)
+
+    # --- database ---
+
+    def drop_database(self):
+        if self.database_exists():
+            if not self.is_managed():
+                raise Stop(f'{self.database} was not created by the dashboard. It was not deleted.')
+            proc = subprocess.run(['dropdb', self.database], capture_output=True, text=True)
+            if proc.returncode:
+                raise Stop(f'Could not delete {self.database}: {proc.stderr.strip()} '
+                           'Close any other program that uses it.')
+        shutil.rmtree(self.filestore, ignore_errors=True)
+
+    def reset(self, keep_apps=True):
+        """Delete the database and create it again, with demo data and the saved apps."""
+        self.check_installed()
+        apps = self.apps if keep_apps else []
+
+        def reset():
+            backup = self.save_snapshot(AUTOMATIC + 'reset', automatic=True)
+            self.drop_database()
+            try:
+                result = self.install(apps, self.demo)
+            except Stop as error:
+                raise Stop(f'{error} The old database is in the snapshot "{backup["label"]}".')
+            return {**result, 'reset': True}
+        return self.while_stopped(reset)
+
+    # --- snapshots ---
+
+    def snapshots(self):
+        found = []
+        if self.snapshot_dir.is_dir():
+            for folder in self.snapshot_dir.iterdir():
+                info_file = folder / 'info.json'
+                if SNAPSHOT_ID.match(folder.name) and info_file.exists():
+                    found.append(json.loads(info_file.read_text()))
+        return sorted(found, key=lambda info: info['id'], reverse=True)
+
+    def snapshot_folder(self, snapshot_id):
+        folder = self.snapshot_dir / snapshot_id
+        if not SNAPSHOT_ID.match(snapshot_id) or not (folder / 'info.json').exists():
+            raise Stop(f'{self.version} has no snapshot {snapshot_id}.')
+        return folder
+
+    def save_snapshot(self, label='', automatic=False, keep=None):
+        """Save the database (pg_dump) and its files. Works while Odoo runs."""
+        self.check_installed()
+        label = ' '.join(label.split())[:80] or time.strftime('Snapshot of %d %b %Y, %H:%M')
+        self.snapshot_dir.mkdir(parents=True, exist_ok=True)
+        snapshot_id, n = time.strftime('%Y%m%d-%H%M%S'), 1
+        while (self.snapshot_dir / snapshot_id).exists() or (self.snapshot_dir / f'.{snapshot_id}').exists():
+            n += 1
+            snapshot_id = f'{time.strftime("%Y%m%d-%H%M%S")}-{n}'
+        temp = self.snapshot_dir / f'.{snapshot_id}'
+        temp.mkdir()
+        try:
+            dump = subprocess.run(['pg_dump', '-Fc', '--no-owner', '--no-acl', '-f', str(temp / 'database.dump'),
+                                   self.database], capture_output=True, text=True)
+            if dump.returncode:
+                raise Stop(f'Could not save the database: {dump.stderr.strip()}')
+            if self.filestore.is_dir():
+                subprocess.run(['tar', '-cf', str(temp / 'filestore.tar'), '-C', str(self.filestore), '.'],
+                               check=True, capture_output=True)
+            info = {'id': snapshot_id, 'label': label, 'automatic': automatic, 'version': self.version,
+                    'created': time.strftime('%Y-%m-%dT%H:%M:%S%z'), 'apps': self.apps, 'demo': self.demo,
+                    'code': self.code_commits(),
+                    'size': sum(p.stat().st_size for p in temp.iterdir())}
+            (temp / 'info.json').write_text(json.dumps(info, indent=2) + '\n')
+            temp.rename(self.snapshot_dir / snapshot_id)
+        finally:
+            shutil.rmtree(temp, ignore_errors=True)
+        if automatic:
+            for old in self.snapshots():
+                if old['automatic'] and old['id'] not in (snapshot_id, keep):
+                    shutil.rmtree(self.snapshot_dir / old['id'])
+        return info
+
+    def delete_snapshot(self, snapshot_id):
+        shutil.rmtree(self.snapshot_folder(snapshot_id))
+        return {'deleted': snapshot_id}
+
+    def restore_snapshot(self, snapshot_id):
+        """Replace the database with a snapshot. Updates it if the code changed since the snapshot."""
+        self.check_installed()
+        folder = self.snapshot_folder(snapshot_id)
+        info = json.loads((folder / 'info.json').read_text())
+        if info['version'] != self.version:
+            raise Stop(f'Snapshot {snapshot_id} is of {info["version"]}, not {self.version}.')
+
+        def restore():
+            backup = self.save_snapshot(AUTOMATIC + 'restore', automatic=True, keep=snapshot_id)
+            self.drop_database()
+            try:
+                subprocess.run(['createdb', self.database], check=True, capture_output=True, text=True)
+                proc = subprocess.run(['pg_restore', '--no-owner', '--no-acl', '-d', self.database,
+                                       str(folder / 'database.dump')], capture_output=True, text=True)
+                if proc.returncode or not self.is_managed():
+                    raise Stop(f'Could not restore the database: {proc.stderr.strip()[-500:]}')
+                if (folder / 'filestore.tar').exists():
+                    self.filestore.mkdir(parents=True)
+                    subprocess.run(['tar', '-xf', str(folder / 'filestore.tar'), '-C', str(self.filestore)],
+                                   check=True, capture_output=True)
+            except (Stop, subprocess.CalledProcessError) as error:
+                message = error if isinstance(error, Stop) else f'Restore failed: {error.stderr or error}'
+                raise Stop(f'{message} The database before the restore is in the snapshot "{backup["label"]}".')
+            self.save_settings(apps=info.get('apps', []), demo=info.get('demo', True))
+            updated = info.get('code') != self.code_commits()
+            if updated:
+                self.run_odoo('-u', 'all', what='Updating the restored database of')
+            return {**self.status(), 'restored': snapshot_id, 'updated': updated}
+        return self.while_stopped(restore)
+
+
+def update_entry(workspace, version, changes):
+    """Change one version's settings in instances.json, safely if two actions run at once."""
+    path = workspace / 'dashboard' / 'instances.json'
+    with open(path.with_suffix('.lock'), 'w') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        config = json.loads(path.read_text())
+        for entry in config['versions']:
+            if entry['version'] == version:
+                entry.update(changes)
+        temp = path.with_suffix('.tmp')
+        temp.write_text(json.dumps(config, indent=2) + '\n')
+        temp.replace(path)
+
+
 def addresses_enabled():
     return CADDY_FILE.exists() and os.access(CADDY_FILE, os.W_OK) and shutil.which('caddy') is not None
 
@@ -335,12 +547,21 @@ def main():
     commands = parser.add_subparsers(dest='command', required=True)
     status = commands.add_parser('status')
     status.add_argument('--json', action='store_true')
-    for name in ('install', 'start', 'stop', 'update'):
+    for name in ('install', 'start', 'stop', 'update', 'apps', 'reset', 'snapshots', 'snapshot', 'restore',
+                 'delete-snapshot'):
         command = commands.add_parser(name)
         command.add_argument('version')
         if name == 'install':
             command.add_argument('--apps', default='', help='technical names, for example sale,mrp')
             command.add_argument('--no-demo', action='store_true')
+        elif name == 'apps':
+            command.add_argument('--install', default='', help='technical names, for example sale,mrp')
+        elif name == 'reset':
+            command.add_argument('--no-apps', action='store_true', help="don't install the saved apps again")
+        elif name == 'snapshot':
+            command.add_argument('--label', default='')
+        elif name in ('restore', 'delete-snapshot'):
+            command.add_argument('id')
     args = parser.parse_args()
     workspace = args.workspace.expanduser().resolve()
     try:
@@ -356,6 +577,19 @@ def main():
         instance = find(workspace, config, args.version)
         if args.command == 'install':
             result = instance.install([a for a in args.apps.split(',') if a], not args.no_demo)
+        elif args.command == 'apps':
+            names = [a for a in args.install.split(',') if a]
+            result = instance.install_apps(names) if names else instance.list_apps()
+        elif args.command == 'reset':
+            result = instance.reset(keep_apps=not args.no_apps)
+        elif args.command == 'snapshots':
+            result = instance.snapshots()
+        elif args.command == 'snapshot':
+            result = instance.save_snapshot(args.label)
+        elif args.command == 'restore':
+            result = instance.restore_snapshot(args.id)
+        elif args.command == 'delete-snapshot':
+            result = instance.delete_snapshot(args.id)
         else:
             result = getattr(instance, args.command)()
     except Stop as error:

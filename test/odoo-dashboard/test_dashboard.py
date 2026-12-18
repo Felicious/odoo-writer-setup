@@ -22,6 +22,8 @@ CONFIG = {'dashboard_port': 8060, 'versions': [
 class FakeInstance:
     running = set()
     gate = threading.Event()
+    calls = []
+    apps = ['sale']
 
     def __init__(self, workspace, entry):
         self.version, self.port = entry['version'], entry['port']
@@ -46,10 +48,34 @@ class FakeInstance:
     def stop(self):
         self.running.discard(self.version)
 
+    def list_apps(self):
+        return [{'name': 'sale', 'title': 'Sales', 'installed': True}]
+
+    def snapshots(self):
+        return [{'id': '20261218-101500', 'label': 'Before the demo'}]
+
+    def install_apps(self, apps):
+        self.calls.append(('apps', apps))
+
+    def reset(self, keep_apps):
+        self.calls.append(('reset', keep_apps))
+
+    def save_snapshot(self, label):
+        self.calls.append(('snapshot', label))
+
+    def restore_snapshot(self, snapshot_id):
+        if snapshot_id == 'bad':
+            raise instances.Stop('19.0 has no snapshot bad.')
+        self.calls.append(('restore', snapshot_id))
+
+    def delete_snapshot(self, snapshot_id):
+        self.calls.append(('delete', snapshot_id))
+
 
 class DashboardTest(unittest.TestCase):
     def setUp(self):
         FakeInstance.running = set()
+        FakeInstance.calls = []
         FakeInstance.gate.set()
         patches = [
             mock.patch.object(instances, 'Instance', FakeInstance),
@@ -67,16 +93,21 @@ class DashboardTest(unittest.TestCase):
         self.addCleanup(self.server.server_close)
         self.addCleanup(self.server.shutdown)
 
-    def request(self, method, path, headers=None, host='odoo.localhost'):
+    def request(self, method, path, headers=None, host='odoo.localhost', body=None):
         conn = http.client.HTTPConnection('127.0.0.1', self.port, timeout=5)
-        conn.request(method, path, headers={'Host': host, **(headers or {})})
+        conn.request(method, path, body=body, headers={'Host': host, **(headers or {})})
         response = conn.getresponse()
         body = response.read().decode()
         conn.close()
         return response.status, body
 
-    def post(self, path):
-        return self.request('POST', path, {'X-Odoo-Dashboard': '1'})
+    def post(self, path, params=None):
+        body = json.dumps(params) if params is not None else None
+        return self.request('POST', path, {'X-Odoo-Dashboard': '1'}, body=body)
+
+    def row(self, version):
+        return next(v for v in json.loads(self.request('GET', '/api/status')[1])['versions']
+                    if v['version'] == version)
 
     def states(self):
         status, body = self.request('GET', '/api/status')
@@ -121,6 +152,41 @@ class DashboardTest(unittest.TestCase):
         row = json.loads(body)['versions'][0]
         self.assertEqual(row['error'], 'Odoo did not start.')
         self.assertEqual(row['log'], '/logs/20.0.log')
+
+    def test_lists(self):
+        status, body = self.request('GET', '/api/apps/20.0')
+        self.assertEqual((status, json.loads(body)[0]['name']), (200, 'sale'))
+        status, body = self.request('GET', '/api/snapshots/20.0')
+        self.assertEqual((status, json.loads(body)[0]['label']), (200, 'Before the demo'))
+        self.assertEqual(self.request('GET', '/api/apps/9.0')[0], 409)
+        self.assertEqual(self.request('GET', '/api/apps/20.0', host='evil.example')[0], 403)
+
+    def test_actions_with_params(self):
+        for path, params, call, message in [
+                ('/api/apps/20.0', {'apps': ['sale', 'mrp']}, ('apps', ['sale', 'mrp']), 'Apps installed.'),
+                ('/api/reset/20.0', {'keep_apps': False}, ('reset', False), 'Reset done.'),
+                ('/api/snapshot/20.0', {'label': 'Demo'}, ('snapshot', 'Demo'), 'Snapshot saved.'),
+                ('/api/restore/20.0', {'id': '20261218-101500'}, ('restore', '20261218-101500'),
+                 'Snapshot restored.'),
+                ('/api/delete-snapshot/20.0', {'id': '20261218-101500'}, ('delete', '20261218-101500'),
+                 'Snapshot deleted.')]:
+            self.assertEqual(self.post(path, params)[0], 202, path)
+            self.wait_idle('20.0')
+            self.assertEqual(FakeInstance.calls[-1], call)
+            self.assertEqual(self.row('20.0')['done'], message)
+
+    def test_bad_params(self):
+        self.assertEqual(self.post('/api/apps/20.0', {'apps': 'sale'})[0], 202)
+        self.wait_idle('20.0')
+        self.assertEqual(self.row('20.0')['error'], 'apps must be a list of app names.')
+        self.post('/api/restore/20.0', {'id': 'bad'})
+        self.wait_idle('20.0')
+        self.assertEqual(self.row('20.0')['error'], '19.0 has no snapshot bad.')
+        status, _ = self.request('POST', '/api/reset/20.0', {'X-Odoo-Dashboard': '1'}, body='not json')
+        self.assertEqual(status, 400)
+        status, _ = self.request('POST', '/api/reset/20.0', {'X-Odoo-Dashboard': '1'}, body='[1]')
+        self.assertEqual(status, 400)
+        self.assertEqual(FakeInstance.calls, [])
 
     def test_unknown_version_and_action(self):
         self.assertEqual(self.post('/api/start/9.0')[0], 409)

@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Odoo dashboard</title>
+<link rel="icon" href="data:,">
 <style>
   :root {
     color-scheme: light dark;
@@ -17,9 +18,12 @@
     }
   }
   * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
   body { margin: 0; font: 15px/1.5 system-ui, sans-serif; background: var(--bg); color: var(--text); }
   main { max-width: 760px; margin: 0 auto; padding: 32px 20px; }
   h1 { font-size: 22px; margin: 0 0 4px; }
+  h2 { font-size: 18px; margin: 0 0 8px; }
+  h3 { font-size: 15px; margin: 18px 0 6px; }
   .intro { color: var(--muted); margin: 0 0 24px; }
   .version { display: grid; grid-template-columns: 1fr auto; gap: 4px 16px; align-items: center;
              background: var(--card); border: 1px solid var(--line); border-radius: 8px;
@@ -29,19 +33,47 @@
   .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--muted); }
   .running .dot { background: var(--ok); }
   .starting .dot, .busy .dot { background: var(--warn); }
-  .address { grid-column: 1; font-size: 14px; }
-  .address { color: var(--muted); }
+  .address { grid-column: 1; font-size: 14px; color: var(--muted); }
   .address a { color: var(--accent); }
   .actions { grid-column: 2; grid-row: 1 / span 2; display: flex; gap: 8px; }
+  .tools { grid-column: 1 / -1; display: flex; gap: 4px; margin: 4px 0 0 -8px; }
+  .tools button { border: none; background: none; color: var(--accent); padding: 4px 8px; }
+  .tools button:hover:not(:disabled) { text-decoration: underline; }
   button, .open { font: inherit; font-size: 14px; padding: 6px 14px; border-radius: 6px; cursor: pointer;
                   border: 1px solid var(--line); background: var(--card); color: var(--text); text-decoration: none; }
-  .open { background: var(--accent); border-color: var(--accent); color: var(--accent-text); }
+  .open, .primary { background: var(--accent); border-color: var(--accent); color: var(--accent-text); }
+  .danger { background: var(--bad); border-color: var(--bad); color: #fff; }
   button:disabled { opacity: .5; cursor: default; }
-  button:focus-visible, .open:focus-visible, a:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  button:focus-visible, .open:focus-visible, a:focus-visible, input:focus-visible {
+    outline: 2px solid var(--accent); outline-offset: 2px; }
   .error { grid-column: 1 / -1; color: var(--bad); font-size: 14px; margin: 4px 0 0; }
+  .done { grid-column: 1 / -1; color: var(--ok); font-size: 14px; margin: 4px 0 0; }
   .note { grid-column: 1 / -1; color: var(--muted); font-size: 13px; margin: 0; }
   code { font-size: 13px; }
   #problem { color: var(--bad); }
+
+  dialog { width: min(560px, calc(100vw - 32px)); max-height: calc(100vh - 64px); border: 1px solid var(--line);
+           border-radius: 10px; padding: 20px; background: var(--card); color: var(--text); }
+  dialog::backdrop { background: rgb(0 0 0 / .4); }
+  dialog p { margin: 0 0 12px; }
+  dialog .muted { color: var(--muted); font-size: 14px; }
+  .buttons { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }
+  input[type=text], input[type=search] { font: inherit; font-size: 14px; width: 100%; padding: 6px 10px;
+           border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--text); }
+  .apps { max-height: 320px; overflow: auto; border: 1px solid var(--line); border-radius: 6px;
+          margin-top: 8px; padding: 4px 0; }
+  .apps label { display: flex; gap: 8px; align-items: center; padding: 4px 10px; font-size: 14px; }
+  .apps label.installed { color: var(--muted); }
+  .apps small { margin-left: auto; color: var(--muted); }
+  .row { display: flex; gap: 8px; }
+  .row button { flex: none; white-space: nowrap; }
+  .snapshots { list-style: none; margin: 0; padding: 0; }
+  .snapshots li { display: flex; align-items: center; gap: 8px; padding: 8px 0; border-top: 1px solid var(--line); }
+  .snapshots li div { flex: 1; min-width: 0; }
+  .snapshots .label { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .snapshots small { color: var(--muted); }
+  .check { display: flex; gap: 8px; align-items: flex-start; font-size: 14px; }
+
   @media (max-width: 520px) {
     .version { grid-template-columns: 1fr; }
     .actions { grid-column: 1; grid-row: auto; }
@@ -55,23 +87,28 @@
   <p id="problem" role="alert" hidden></p>
   <div id="versions" aria-live="polite"><p class="intro">Loading…</p></div>
 </main>
+<dialog id="dialog" aria-labelledby="dialog-title"></dialog>
 <script>
 const LABELS = {
   running: 'Running', starting: 'Starting…', stopped: 'Stopped',
   'not installed': 'Not installed', archived: 'Archived',
-  start: 'Starting…', stop: 'Stopping…',
+  start: 'Starting…', stop: 'Stopping…', apps: 'Installing apps…', reset: 'Resetting…',
+  snapshot: 'Saving a snapshot…', restore: 'Restoring a snapshot…', 'delete-snapshot': 'Deleting a snapshot…',
 };
 const list = document.getElementById('versions');
 const problem = document.getElementById('problem');
+const dialog = document.getElementById('dialog');
 
 function el(tag, attrs = {}, ...children) {
   const node = document.createElement(tag);
   for (const [key, value] of Object.entries(attrs)) {
+    if (value === false || value === undefined) continue;
     if (key === 'class') node.className = value;
     else if (key.startsWith('on')) node.addEventListener(key.slice(2), value);
+    else if (key === 'disabled' || key === 'checked') node[key] = Boolean(value);
     else node.setAttribute(key, value);
   }
-  node.append(...children);
+  node.append(...children.filter(child => child !== null && child !== undefined && child !== false));
   return node;
 }
 
@@ -80,30 +117,149 @@ function showProblem(message) {
   problem.hidden = !message;
 }
 
-async function act(action, version) {
+async function act(action, version, params = {}) {
   const response = await fetch(`/api/${action}/${encodeURIComponent(version)}`, {
-    method: 'POST', headers: { 'X-Odoo-Dashboard': '1' },
+    method: 'POST', headers: { 'X-Odoo-Dashboard': '1', 'Content-Type': 'application/json' },
+    body: JSON.stringify(params),
   });
-  if (!response.ok) {
-    showProblem((await response.json()).error);
-  }
+  showProblem(response.ok ? '' : (await response.json()).error);
   refresh();
 }
 
+async function getJson(path) {
+  const response = await fetch(path);
+  const data = await response.json();
+  if (!response.ok) throw new Error(data.error);
+  return data;
+}
+
+// --- dialogs ---
+
+function openDialog(title, ...content) {
+  dialog.replaceChildren(el('h2', { id: 'dialog-title' }, title), ...content);
+  if (!dialog.open) dialog.showModal();
+}
+
+function closeButton(label = 'Cancel') {
+  return el('button', { type: 'button', onclick: () => dialog.close() }, label);
+}
+
+async function appsDialog(v) {
+  openDialog(`Apps of ${v.version}`, el('p', { class: 'muted' }, 'Loading…'));
+  let apps;
+  try {
+    apps = await getJson(`/api/apps/${encodeURIComponent(v.version)}`);
+  } catch (error) {
+    openDialog(`Apps of ${v.version}`, el('p', { class: 'error' }, error.message), el('div', { class: 'buttons' }, closeButton('Close')));
+    return;
+  }
+  const search = el('input', { type: 'search', placeholder: 'Search apps', 'aria-label': 'Search apps' });
+  const boxes = el('div', { class: 'apps' }, ...apps.map(app => el('label', { class: app.installed ? 'installed' : '' },
+    el('input', { type: 'checkbox', value: app.name, checked: app.installed, disabled: app.installed }),
+    app.title, el('small', {}, app.installed ? 'Installed' : app.name))));
+  const install = el('button', { type: 'button', class: 'primary', disabled: true }, 'Install');
+  const chosen = () => [...boxes.querySelectorAll('input:checked:not(:disabled)')].map(box => box.value);
+  boxes.addEventListener('change', () => {
+    const count = chosen().length;
+    install.disabled = count === 0;
+    install.textContent = count ? `Install ${count} app${count > 1 ? 's' : ''}` : 'Install';
+  });
+  search.addEventListener('input', () => {
+    const words = search.value.toLowerCase();
+    for (const label of boxes.children) label.hidden = !label.textContent.toLowerCase().includes(words);
+  });
+  install.addEventListener('click', () => { dialog.close(); act('apps', v.version, { apps: chosen() }); });
+  openDialog(`Apps of ${v.version}`,
+    el('p', { class: 'muted' }, v.state === 'running'
+      ? 'Installing takes a few minutes. The version stops during the install and starts again after.'
+      : 'Installing takes a few minutes.',
+      ' Reset installs these apps again. To remove apps, use Reset.'),
+    search, boxes, el('div', { class: 'buttons' }, closeButton(), install));
+  search.focus();
+}
+
+function size(bytes) {
+  return bytes >= 1e9 ? `${(bytes / 1e9).toFixed(1)} GB` : `${Math.max(1, Math.round(bytes / 1e6))} MB`;
+}
+
+function when(iso) {
+  return new Date(iso.replace(/([+-]\d\d)(\d\d)$/, '$1:$2')).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' });
+}
+
+function confirmDialog(title, message, button, onConfirm, danger = true) {
+  const ok = el('button', { type: 'button', class: danger ? 'danger' : 'primary',
+    onclick: () => { dialog.close(); onConfirm(); } }, button);
+  openDialog(title, el('p', {}, message), el('div', { class: 'buttons' }, closeButton(), ok));
+  ok.focus();
+}
+
+async function snapshotsDialog(v) {
+  openDialog(`Snapshots of ${v.version}`, el('p', { class: 'muted' }, 'Loading…'));
+  let snapshots;
+  try {
+    snapshots = await getJson(`/api/snapshots/${encodeURIComponent(v.version)}`);
+  } catch (error) {
+    openDialog(`Snapshots of ${v.version}`, el('p', { class: 'error' }, error.message), el('div', { class: 'buttons' }, closeButton('Close')));
+    return;
+  }
+  const label = el('input', { type: 'text', maxlength: '80', placeholder: 'Name, for example "Before the MRP video"',
+                              'aria-label': 'Snapshot name' });
+  const save = el('button', { type: 'button', class: 'primary', onclick: () => {
+    dialog.close(); act('snapshot', v.version, { label: label.value });
+  } }, 'Save snapshot');
+  label.addEventListener('keydown', event => {
+    if (event.key !== 'Enter') return;
+    event.preventDefault();  // or the same Enter also clicks the button that gets the focus back
+    save.click();
+  });
+  const items = snapshots.map(s => el('li', {},
+    el('div', {}, el('span', { class: 'label', title: s.label }, s.label),
+      el('small', {}, `${when(s.created)} · ${size(s.size)}${s.apps.length ? ' · ' + s.apps.join(', ') : ''}`)),
+    el('button', { type: 'button', onclick: () => confirmDialog(`Restore “${s.label}”?`,
+      `The current database of ${v.version} is replaced by this snapshot. It is saved first as the snapshot `
+      + '“Automatic, before restore”, so you can go back.', 'Restore', () => act('restore', v.version, { id: s.id }), false) },
+      'Restore'),
+    el('button', { type: 'button', 'aria-label': `Delete ${s.label}`, onclick: () => confirmDialog(`Delete “${s.label}”?`,
+      'This snapshot is deleted for good.', 'Delete', () => act('delete-snapshot', v.version, { id: s.id })) },
+      'Delete')));
+  openDialog(`Snapshots of ${v.version}`,
+    el('p', { class: 'muted' }, 'A snapshot saves the database and its files, with every change you made. '
+      + 'Restore it to go back to that moment.'),
+    el('div', { class: 'row' }, label, save),
+    el('h3', {}, 'Saved snapshots'),
+    items.length ? el('ul', { class: 'snapshots' }, ...items) : el('p', { class: 'muted' }, 'No snapshots yet.'),
+    el('div', { class: 'buttons' }, closeButton('Close')));
+  label.focus();
+}
+
+function resetDialog(v) {
+  const keep = el('input', { type: 'checkbox', checked: true });
+  const reset = el('button', { type: 'button', class: 'danger', onclick: () => {
+    dialog.close(); act('reset', v.version, { keep_apps: v.apps.length ? keep.checked : true });
+  } }, `Reset ${v.version}`);
+  openDialog(`Reset ${v.version}?`,
+    el('p', {}, 'This deletes the database of this version, with all your changes, and creates a new one with demo data. '
+      + 'It takes a few minutes.'),
+    el('p', { class: 'muted' }, 'The current database is saved first as the snapshot “Automatic, before reset”, '
+      + 'so you can go back with Snapshots.'),
+    v.apps.length ? el('label', { class: 'check' }, keep, `Install the same apps again: ${v.apps.join(', ')}`) : null,
+    el('div', { class: 'buttons' }, closeButton(), reset));
+  reset.focus();
+}
+
+// --- the list of versions ---
+
 function row(v) {
   const state = v.busy || v.state;
+  const installed = v.state !== 'not installed';
   const actions = el('div', { class: 'actions' });
   if (v.state === 'running' && !v.busy) {
     actions.append(el('a', { class: 'open', href: v.url, target: '_blank', rel: 'noopener' }, 'Open'));
   }
   if (v.state === 'stopped') {
-    const start = el('button', { onclick: () => act('start', v.version) }, 'Start');
-    start.disabled = Boolean(v.busy);
-    actions.append(start);
+    actions.append(el('button', { onclick: () => act('start', v.version), disabled: v.busy }, 'Start'));
   } else if (v.state === 'running' || v.state === 'starting') {
-    const stop = el('button', { onclick: () => act('stop', v.version) }, 'Stop');
-    stop.disabled = Boolean(v.busy);
-    actions.append(stop);
+    actions.append(el('button', { onclick: () => act('stop', v.version), disabled: v.busy }, 'Stop'));
   }
   const card = el('section', { class: `version ${v.busy ? 'busy' : v.state}`, 'aria-label': `Odoo ${v.version}` },
     el('div', {},
@@ -113,21 +269,26 @@ function row(v) {
       ? el('a', { href: v.url, target: '_blank', rel: 'noopener' }, v.url.replace('http://', ''))
       : v.url.replace('http://', '')),
     actions);
-  if (v.state === 'not installed') {
+  if (installed) {
+    card.append(el('div', { class: 'tools' },
+      el('button', { onclick: () => appsDialog(v), disabled: v.busy }, 'Apps'),
+      el('button', { onclick: () => snapshotsDialog(v), disabled: v.busy }, 'Snapshots'),
+      el('button', { onclick: () => resetDialog(v), disabled: v.busy }, 'Reset')));
+  } else {
     card.append(el('p', { class: 'note' }, 'Install it once from a terminal: ',
       el('code', {}, `python3 instances.py install ${v.version}`)));
   }
   if (v.error) {
     card.append(el('p', { class: 'error' }, v.error, ' Details in ', el('code', {}, v.log), '.'));
+  } else if (v.done && !v.busy) {
+    card.append(el('p', { class: 'done' }, v.done));
   }
   return card;
 }
 
 async function refresh() {
   try {
-    const response = await fetch('/api/status');
-    const data = await response.json();
-    if (!response.ok) throw new Error(data.error);
+    const data = await getJson('/api/status');
     if (problem.dataset.offline) { showProblem(''); delete problem.dataset.offline; }
     list.replaceChildren(...data.versions.filter(v => v.state !== 'archived').map(row));
   } catch (error) {

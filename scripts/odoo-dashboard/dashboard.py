@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""The Odoo dashboard: a web page to start, stop and open the local Odoo versions.
+"""The Odoo dashboard: a web page to start, stop, open and reset the local Odoo versions, install
+apps on them, and save and restore snapshots of their databases.
 
     python3 dashboard.py            then open http://odoo.localhost (or http://127.0.0.1:8060)
 
@@ -27,7 +28,33 @@ sys.path.insert(0, str(HERE))
 import instances  # noqa: E402
 from odoo_versions import Stop  # noqa: E402
 
-ACTIONS = ('start', 'stop')
+MAX_BODY = 16 * 1024
+
+
+def text(params, key, default=''):
+    value = params.get(key, default)
+    if not isinstance(value, str):
+        raise Stop(f'{key} must be text.')
+    return value
+
+
+def names(params):
+    apps = params.get('apps')
+    if not isinstance(apps, list) or not all(isinstance(a, str) for a in apps):
+        raise Stop('apps must be a list of app names.')
+    return apps
+
+
+# Each action: what it does, and the message shown when it worked.
+ACTIONS = {
+    'start': (lambda inst, p: inst.start(), None),
+    'stop': (lambda inst, p: inst.stop(), None),
+    'apps': (lambda inst, p: inst.install_apps(names(p)), 'Apps installed.'),
+    'reset': (lambda inst, p: inst.reset(keep_apps=bool(p.get('keep_apps', True))), 'Reset done.'),
+    'snapshot': (lambda inst, p: inst.save_snapshot(text(p, 'label')), 'Snapshot saved.'),
+    'restore': (lambda inst, p: inst.restore_snapshot(text(p, 'id')), 'Snapshot restored.'),
+    'delete-snapshot': (lambda inst, p: inst.delete_snapshot(text(p, 'id')), 'Snapshot deleted.'),
+}
 INSTALLED_CACHE_SECONDS = 30
 
 
@@ -39,6 +66,7 @@ class Dashboard:
         self.lock = threading.Lock()
         self.busy = {}       # version -> action running now
         self.errors = {}     # version -> message of the last failed action
+        self.done = {}       # version -> message of the last action that worked
         self.installed = {}  # version -> (checked at, installed?)
 
     def config(self):
@@ -66,16 +94,20 @@ class Dashboard:
             else:
                 state = 'stopped'
             with self.lock:
-                busy, error = self.busy.get(inst.version), self.errors.get(inst.version)
+                busy, error, done = (self.busy.get(inst.version), self.errors.get(inst.version),
+                                     self.done.get(inst.version))
             rows.append({'version': inst.version, 'port': inst.port, 'url': inst.status_url(),
-                         'state': state, 'busy': busy, 'error': error, 'log': str(inst.log_file)})
+                         'state': state, 'busy': busy, 'error': error, 'done': done,
+                         'log': str(inst.log_file), 'apps': inst.apps})
         return {'versions': rows}
 
-    def run(self, action, version):
+    def instance(self, version):
+        return instances.find(self.workspace, self.config(), version)
+
+    def run(self, action, version, params=None):
         """Start an action in the background. Returns an error message, or None."""
-        config = self.config()
         try:
-            inst = instances.find(self.workspace, config, version)
+            inst = self.instance(version)
         except Stop as error:
             return str(error)
         with self.lock:
@@ -83,12 +115,17 @@ class Dashboard:
                 return f'{version} is busy: {self.busy[version]}.'
             self.busy[version] = action
             self.errors.pop(version, None)
-        threading.Thread(target=self._run, args=(inst, action), daemon=True).start()
+            self.done.pop(version, None)
+        threading.Thread(target=self._run, args=(inst, action, params or {}), daemon=True).start()
         return None
 
-    def _run(self, inst, action):
+    def _run(self, inst, action, params):
+        do, message = ACTIONS[action]
         try:
-            getattr(inst, action)()
+            do(inst, params)
+            if message:
+                with self.lock:
+                    self.done[inst.version] = message
         except Stop as error:
             with self.lock:
                 self.errors[inst.version] = str(error)
@@ -138,6 +175,14 @@ def make_handler(dashboard, port):
                     self.send_json(HTTPStatus.OK, dashboard.status())
                 except Stop as error:
                     self.send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {'error': str(error)})
+            elif self.path.startswith(('/api/apps/', '/api/snapshots/')):
+                _, _, what, version = self.path.split('/', 3)
+                try:
+                    inst = dashboard.instance(version)
+                    result = inst.list_apps() if what == 'apps' else inst.snapshots()
+                    self.send_json(HTTPStatus.OK, result)
+                except Stop as error:
+                    self.send_json(HTTPStatus.CONFLICT, {'error': str(error)})
             else:
                 self.send_json(HTTPStatus.NOT_FOUND, {'error': 'Not found.'})
 
@@ -151,7 +196,17 @@ def make_handler(dashboard, port):
             if len(parts) != 3 or parts[0] != 'api' or parts[1] not in ACTIONS:
                 self.send_json(HTTPStatus.NOT_FOUND, {'error': 'Not found.'})
                 return
-            error = dashboard.run(parts[1], parts[2])
+            try:
+                length = int(self.headers.get('Content-Length') or 0)
+                if length > MAX_BODY:
+                    raise ValueError
+                params = json.loads(self.rfile.read(length) or b'{}')
+                if not isinstance(params, dict):
+                    raise ValueError
+            except ValueError:
+                self.send_json(HTTPStatus.BAD_REQUEST, {'error': 'The request is not valid JSON.'})
+                return
+            error = dashboard.run(parts[1], parts[2], params)
             if error:
                 self.send_json(HTTPStatus.CONFLICT, {'error': error})
             else:

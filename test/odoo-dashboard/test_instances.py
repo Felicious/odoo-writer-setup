@@ -37,6 +37,29 @@ elif sql.startswith('select value'):
     print('1' if dbs[db].get('mark') else '')
 elif sql.startswith('insert'):
     dbs[db]['mark'] = True
+elif 'where application' in sql:
+    for name in ('mrp', 'sale'):
+        state = 'installed' if name in dbs[db].get('modules', []) else 'uninstalled'
+        print(f'{name}\x1f{name.title()}\x1f{state}')
+elif 'where name in' in sql:
+    print('\n'.join(n for n in re.findall(r"'([^']+)'", sql) if n in ('sale', 'mrp', 'web_enterprise')))
+json.dump(dbs, open(path, 'w'))
+'''
+# pg_dump, createdb and pg_restore, faked on the same JSON file: a dump is the database's JSON.
+FAKE_PG_DUMP = r'''#!/usr/bin/env python3
+import json, os, sys
+dbs = json.load(open(os.environ['FAKE_PG']))
+json.dump(dbs[sys.argv[-1]], open(sys.argv[sys.argv.index('-f') + 1], 'w'))
+'''
+FAKE_CREATEDB = r'''#!/usr/bin/env python3
+import json, os, sys
+path = os.environ['FAKE_PG']; dbs = json.load(open(path)); dbs[sys.argv[-1]] = {}
+json.dump(dbs, open(path, 'w'))
+'''
+FAKE_PG_RESTORE = r'''#!/usr/bin/env python3
+import json, os, sys
+path = os.environ['FAKE_PG']; dbs = json.load(open(path))
+dbs[sys.argv[sys.argv.index('-d') + 1]] = json.load(open(sys.argv[-1]))
 json.dump(dbs, open(path, 'w'))
 '''
 FAKE_DROPDB = r'''#!/usr/bin/env python3
@@ -61,7 +84,9 @@ if os.environ.get('FAKE_FAIL'):
 if '--stop-after-init' in args:
     if '-i' in args:
         path = os.environ['FAKE_PG']; dbs = json.load(open(path))
-        dbs[args[args.index('-d') + 1]] = {}; json.dump(dbs, open(path, 'w'))
+        db = dbs.setdefault(args[args.index('-d') + 1], {})
+        db['modules'] = db.get('modules', []) + args[args.index('-i') + 1].split(',')
+        json.dump(dbs, open(path, 'w'))
     sys.exit(0)
 port = int(next(a for a in args if a.startswith('--http-port=')).split('=')[1])
 class Handler(http.server.BaseHTTPRequestHandler):
@@ -91,7 +116,8 @@ class InstancesTest(unittest.TestCase):
         self.work = self.tmp / 'work'
         bin_dir = self.tmp / 'bin'
         bin_dir.mkdir(parents=True)
-        for name, code in (('psql', FAKE_PSQL), ('dropdb', FAKE_DROPDB)):
+        for name, code in (('psql', FAKE_PSQL), ('dropdb', FAKE_DROPDB), ('pg_dump', FAKE_PG_DUMP),
+                           ('createdb', FAKE_CREATEDB), ('pg_restore', FAKE_PG_RESTORE)):
             (bin_dir / name).write_text(code)
             (bin_dir / name).chmod(0o755)
         self.pg = self.tmp / 'pg.json'
@@ -99,9 +125,10 @@ class InstancesTest(unittest.TestCase):
         self.calls = self.tmp / 'calls.txt'
         self.calls.touch()
         env = {'PATH': f'{bin_dir}:{os.environ["PATH"]}', 'FAKE_PG': str(self.pg), 'FAKE_CALLS': str(self.calls)}
-        patcher = mock.patch.dict(os.environ, env)
-        patcher.start()
-        self.addCleanup(patcher.stop)
+        for patcher in (mock.patch.dict(os.environ, env),
+                        mock.patch.object(instances, 'FILESTORE', self.tmp / 'filestore')):
+            patcher.start()
+            self.addCleanup(patcher.stop)
         self.ports = free_ports(2)
         config = self.work / 'dashboard' / 'instances.json'
         config.parent.mkdir(parents=True)
@@ -134,6 +161,116 @@ class InstancesTest(unittest.TestCase):
 
     def odoo_calls(self):
         return [json.loads(line) for line in self.calls.read_text().splitlines()]
+
+    def db(self, name='dashboard_odoo20'):
+        return json.loads(self.pg.read_text()).get(name)
+
+    def edit_db(self, **changes):
+        dbs = json.loads(self.pg.read_text())
+        dbs['dashboard_odoo20'].update(changes)
+        self.pg.write_text(json.dumps(dbs))
+
+    def installed(self, apps=()):
+        self.fake_code()
+        inst = self.instance()
+        inst.install(list(apps), demo=True)
+        return inst
+
+    def test_apps(self):
+        inst = self.installed()
+        self.assertEqual(inst.list_apps(), [{'name': 'mrp', 'title': 'Mrp', 'installed': False},
+                                            {'name': 'sale', 'title': 'Sale', 'installed': False}])
+        with self.assertRaisesRegex(instances.Stop, 'Not an app name'):
+            inst.install_apps(['sale;rm'])
+        with self.assertRaisesRegex(instances.Stop, 'no app named nope'):
+            inst.install_apps(['nope'])
+        inst.install_apps(['sale', 'sale'])
+        self.assertIn(['-i', 'sale'], [c[c.index('-i'):c.index('-i') + 2] for c in self.odoo_calls() if '-i' in c])
+        self.assertTrue(inst.list_apps()[1]['installed'])
+        self.assertEqual(self.instance().apps, ['sale'])  # saved in instances.json
+        inst.install_apps(['mrp'])
+        self.assertEqual(self.instance().apps, ['sale', 'mrp'])
+
+    def test_apps_restart_a_running_version(self):
+        inst = self.installed()
+        inst.start()
+        pid = inst.pid()
+        result = inst.install_apps(['sale'])
+        self.assertTrue(result['started'])
+        self.assertNotEqual(inst.pid(), pid)
+        self.assertIsNotNone(inst.pid())
+
+    def test_reset(self):
+        inst = self.installed(['sale'])
+        self.edit_db(edited=True)
+        (self.tmp / 'filestore' / 'dashboard_odoo20').mkdir(parents=True)
+        (self.tmp / 'filestore' / 'dashboard_odoo20' / 'image').write_text('x')
+        result = inst.reset()
+        self.assertTrue(result['reset'])
+        self.assertNotIn('edited', self.db())
+        self.assertIn('sale', self.db()['modules'])
+        self.assertFalse((self.tmp / 'filestore' / 'dashboard_odoo20').exists())
+        backups = inst.snapshots()
+        self.assertEqual([(s['label'], s['automatic']) for s in backups], [('Automatic, before reset', True)])
+        inst.reset(keep_apps=False)
+        self.assertNotIn('sale', self.db()['modules'])
+        self.assertEqual(self.instance().apps, [])
+        self.assertEqual(len(inst.snapshots()), 1)  # only the latest automatic snapshot is kept
+
+    def test_reset_refuses_other_databases(self):
+        inst = self.installed()
+        self.edit_db(mark=False)
+        with self.assertRaisesRegex(instances.Stop, 'not installed'):
+            inst.reset()
+        self.assertIsNotNone(self.db())
+
+    def test_snapshot_and_restore(self):
+        inst = self.installed(['sale'])
+        self.edit_db(edited='before')
+        (self.tmp / 'filestore' / 'dashboard_odoo20').mkdir(parents=True)
+        (self.tmp / 'filestore' / 'dashboard_odoo20' / 'image').write_text('saved')
+        info = inst.save_snapshot('  Before   the video ')
+        self.assertEqual((info['label'], info['automatic'], info['apps']), ('Before the video', False, ['sale']))
+        self.assertTrue((inst.snapshot_dir / info['id'] / 'filestore.tar').exists())
+
+        self.edit_db(edited='after')
+        (self.tmp / 'filestore' / 'dashboard_odoo20' / 'image').write_text('changed')
+        inst.install_apps(['mrp'])
+        inst.start()
+        calls = len(self.odoo_calls())
+        result = inst.restore_snapshot(info['id'])
+        self.assertEqual((result['restored'], result['updated'], result['state']), (info['id'], False, 'running'))
+        self.assertEqual(self.db()['edited'], 'before')
+        self.assertEqual((self.tmp / 'filestore' / 'dashboard_odoo20' / 'image').read_text(), 'saved')
+        self.assertEqual(self.instance().apps, ['sale'])
+        self.assertFalse(any('-u' in c for c in self.odoo_calls()[calls:]))
+        labels = [s['label'] for s in inst.snapshots()]
+        self.assertEqual(sorted(labels), ['Automatic, before restore', 'Before the video'])
+
+        # The automatic snapshot holds the database from before the restore.
+        backup = next(s for s in inst.snapshots() if s['automatic'])
+        inst.restore_snapshot(backup['id'])
+        self.assertEqual(self.db()['edited'], 'after')
+        self.assertIn(backup['id'], [s['id'] for s in inst.snapshots()])  # not deleted while restored
+
+    def test_restore_from_older_code_updates(self):
+        inst = self.installed()
+        info = inst.save_snapshot('old')
+        info_file = inst.snapshot_dir / info['id'] / 'info.json'
+        info_file.write_text(json.dumps({**info, 'code': {'odoo': '0' * 40, 'enterprise': 'b' * 40}}))
+        self.assertTrue(inst.restore_snapshot(info['id'])['updated'])
+        self.assertIn(['-u', 'all'], [c[c.index('-u'):c.index('-u') + 2] for c in self.odoo_calls() if '-u' in c])
+
+    def test_snapshot_ids(self):
+        inst = self.installed()
+        first, second = inst.save_snapshot('a'), inst.save_snapshot('b')
+        self.assertNotEqual(first['id'], second['id'])
+        for bad in ('../../etc', '20990101-000000', ''):
+            with self.assertRaisesRegex(instances.Stop, 'no snapshot'):
+                inst.restore_snapshot(bad)
+        inst.delete_snapshot(first['id'])
+        self.assertEqual([s['label'] for s in inst.snapshots()], ['b'])
+        self.assertEqual(inst.save_snapshot('')['label'][:12], 'Snapshot of ')
 
     def test_names(self):
         self.assertEqual([instances.address_name(v) for v in ('20.0', '18.0', 'saas-20.1', 'master')],

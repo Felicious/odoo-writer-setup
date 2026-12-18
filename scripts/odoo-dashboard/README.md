@@ -25,9 +25,24 @@ the first time you run `instances.py`.
 python3 ~/Documents/odoo/odoo-writer-setup/scripts/odoo-dashboard/dashboard.py
 ```
 
-Then open http://odoo.localhost. Each version has **Start**, **Stop** and **Open**. Keep the
-terminal open while you use it, and press `Ctrl+C` to close the dashboard. Odoo versions that are
-running keep running.
+Then open http://odoo.localhost. Each version has **Start**, **Stop** and **Open**, and:
+
+- **Apps**: install apps, with their demo data. The version stops during the install and starts
+  again after.
+- **Snapshots**: save the database and its files as they are now, with a name, and restore it
+  later. A snapshot keeps every change you made, including records you created by hand.
+- **Reset**: delete the database and create a new one with demo data, with or without the apps
+  you installed.
+
+Reset and Restore first save the current database as an automatic snapshot ("Automatic, before
+reset" or "Automatic, before restore"), so a click by mistake can be undone. Only the latest
+automatic snapshot is kept.
+
+If the code changed since a snapshot was saved, Restore also updates the database to the new
+code (`-u all`). Records you created and changes to demo data are kept.
+
+Keep the terminal open while you use the dashboard, and press `Ctrl+C` to close it. Odoo versions
+that are running keep running.
 
 The dashboard only answers on this laptop, and only its own page can start or stop a version.
 
@@ -40,6 +55,11 @@ python3 instances.py install 19.0       # download 19.0 and create its database 
 python3 instances.py start 19.0         # then open http://odoo19.localhost
 python3 instances.py stop 19.0
 python3 instances.py update 19.0        # get the latest 19.0 code and update the database
+python3 instances.py apps 19.0 --install sale,mrp
+python3 instances.py snapshot 19.0 --label "Before the MRP video"
+python3 instances.py snapshots 19.0     # list them, with their ids
+python3 instances.py restore 19.0 <id>
+python3 instances.py reset 19.0         # add --no-apps to leave out the apps you installed
 ```
 
 `install` takes a few minutes and about 2.4 GB of disk space per version. Add `--apps sale,mrp`
@@ -52,6 +72,9 @@ to install apps, or `--no-demo` to skip demo data.
 - Databases: `dashboard_odoo20`, `dashboard_odoo19`, `dashboard_saas_20_1`, and so on. The
   scripts only change databases they created.
 - Logs: `~/Documents/odoo/dashboard/logs/<name>.log`.
+- Snapshots: `~/Documents/odoo/dashboard/snapshots/<name>/`. For 19.0 with Sales and
+  Manufacturing, one snapshot takes about 17 MB and a few seconds.
+- Settings of each version (installed apps, demo data): `~/Documents/odoo/dashboard/instances.json`.
 - Addresses: `/etc/caddy/odoo-dashboard.caddy`. `instances.py` rewrites it each time it runs, so
   don't edit it by hand.
 
