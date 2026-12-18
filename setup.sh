@@ -95,6 +95,44 @@ install_apt_packages() {
     echo "${GREEN}System packages installed${RST}"
 }
 
+# Caddy forwards http://odoo20.localhost and the other dashboard addresses to their Odoo ports.
+# Its main config imports a file that belongs to the user, so the dashboard can change the
+# addresses without sudo (scripts/odoo-dashboard/instances.py writes it).
+CADDY_MAIN="${CADDY_MAIN:-/etc/caddy/Caddyfile}"
+CADDY_ODOO="${CADDY_ODOO:-/etc/caddy/odoo-dashboard.caddy}"
+
+odoo_caddyfile() {
+    printf '# Written by odoo-writer-setup/setup.sh: Odoo dashboard addresses.\n'
+    printf '# The addresses themselves are in %s.\n\n' "$CADDY_ODOO"
+    printf 'import %s\n' "$CADDY_ODOO"
+}
+
+# Replace the main Caddyfile only if it is Ubuntu's default welcome page or ours.
+caddyfile_is_replaceable() {
+    [ ! -s "$CADDY_MAIN" ] || grep -qF "/usr/share/caddy" "$CADDY_MAIN" || grep -qF "odoo-writer-setup" "$CADDY_MAIN"
+}
+
+setup_odoo_addresses() {
+    echo "${MAUVE}${BOLD}Setting up the Odoo addresses (odoo20.localhost and others)...${RST}"
+    sudo apt-get install -y --no-install-recommends caddy
+    # Caddy refuses to import an empty file, so the file starts with a comment.
+    if [ ! -s "$CADDY_ODOO" ]; then
+        local placeholder
+        placeholder="$(mktemp)"
+        printf '# No Odoo addresses yet. scripts/odoo-dashboard/instances.py writes them here.\n' > "$placeholder"
+        sudo install -o "$USER" -m 644 "$placeholder" "$CADDY_ODOO"
+        rm -f "$placeholder"
+    fi
+    if caddyfile_is_replaceable; then
+        odoo_caddyfile | sudo tee "$CADDY_MAIN" > /dev/null
+    elif ! grep -qF "import $CADDY_ODOO" "$CADDY_MAIN"; then
+        echo "${PEACH}$CADDY_MAIN has your own settings. Add this line to it: import $CADDY_ODOO${RST}"
+    fi
+    sudo systemctl enable --now caddy
+    sudo systemctl reload caddy
+    echo "${GREEN}Odoo addresses ready${RST}"
+}
+
 install_uv() {
     if command -v uv &> /dev/null; then
         echo "${GREEN}uv already installed${RST}"
@@ -244,7 +282,7 @@ verify_installation() {
     echo "${MAUVE}${BOLD}Verification${RST}"
     local ok=true
 
-    for tool in git make uv vale pngquant identify optimize-images starship; do
+    for tool in git make uv vale pngquant identify optimize-images starship caddy; do
         if command -v "$tool" &> /dev/null; then
             echo "${GREEN}  $tool found${RST}"
         else
@@ -316,6 +354,7 @@ main() {
 
     if [ "$skip_apt" = false ]; then
         install_apt_packages
+        setup_odoo_addresses
     else
         echo "${SUBTEXT}Skipping apt packages (--skip-apt)${RST}"
     fi

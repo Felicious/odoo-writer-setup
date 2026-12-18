@@ -356,3 +356,33 @@ EOF
     assert_output --partial "Found documentation repo"
     assert_output --partial "Found odoo-vale-linter"
 }
+
+# --- Odoo addresses (Caddy) ---
+
+@test "odoo_caddyfile imports the dashboard's address file" {
+    source "$PROJECT_ROOT/setup.sh"
+    CADDY_ODOO="$TEST_TEMP_DIR/odoo-dashboard.caddy"
+    run odoo_caddyfile
+    assert_success
+    assert_output --partial "import $TEST_TEMP_DIR/odoo-dashboard.caddy"
+    assert_output --partial "odoo-writer-setup"
+}
+
+@test "caddyfile_is_replaceable accepts Ubuntu's default and its own file" {
+    source "$PROJECT_ROOT/setup.sh"
+    CADDY_MAIN="$TEST_TEMP_DIR/Caddyfile"
+    printf ':80 {\n\troot * /usr/share/caddy\n\tfile_server\n}\n' > "$CADDY_MAIN"
+    run caddyfile_is_replaceable
+    assert_success
+    odoo_caddyfile > "$CADDY_MAIN"
+    run caddyfile_is_replaceable
+    assert_success
+}
+
+@test "caddyfile_is_replaceable keeps a Caddyfile with the user's own settings" {
+    source "$PROJECT_ROOT/setup.sh"
+    CADDY_MAIN="$TEST_TEMP_DIR/Caddyfile"
+    printf 'example.com {\n\treverse_proxy localhost:3000\n}\n' > "$CADDY_MAIN"
+    run caddyfile_is_replaceable
+    assert_failure
+}

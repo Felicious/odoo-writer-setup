@@ -243,6 +243,42 @@ class InstancesTest(unittest.TestCase):
         with self.assertRaisesRegex(instances.Stop, 'not on the dashboard'):
             instances.find(self.work, instances.load_config(self.work), '17.0')
 
+    def test_addresses(self):
+        config = instances.load_config(self.work)
+        text = instances.caddy_sites(config)
+        self.assertIn('http://odoo.localhost {\n\tbind 127.0.0.1 [::1]\n\treverse_proxy 127.0.0.1:1\n}', text)
+        self.assertIn(f'http://saas-20-1.localhost {{\n\tbind 127.0.0.1 [::1]\n\treverse_proxy 127.0.0.1:{self.ports[1]}', text)
+        self.assertNotIn('master', text)
+
+    def test_sync_addresses(self):
+        config = instances.load_config(self.work)
+        caddy_file = self.tmp / 'odoo-dashboard.caddy'
+        reloads = self.tmp / 'reloads.txt'
+        fake = self.tmp / 'bin' / 'caddy'
+        fake.write_text(f'#!/bin/sh\necho "$@" >> {reloads}\n[ -z "$FAKE_CADDY_FAIL" ] || {{ echo bad >&2; exit 1; }}\n')
+        fake.chmod(0o755)
+        with mock.patch.object(instances, 'CADDY_FILE', caddy_file):
+            self.assertFalse(instances.sync_addresses(config))
+            self.assertEqual(self.instance().status()['url'], f'http://127.0.0.1:{self.ports[0]}')
+            caddy_file.touch()
+            self.assertTrue(instances.sync_addresses(config))
+            self.assertEqual(caddy_file.read_text(), instances.caddy_sites(config))
+            self.assertTrue(instances.sync_addresses(config))
+            self.assertEqual(len(reloads.read_text().splitlines()), 1)
+            self.assertIn('reload --config /etc/caddy/Caddyfile', reloads.read_text())
+            self.assertEqual(self.instance().status()['url'], 'http://odoo20.localhost')
+            config['versions'][2]['archived'] = False
+            with mock.patch.dict(os.environ, {'FAKE_CADDY_FAIL': '1'}):
+                with self.assertRaisesRegex(instances.Stop, 'Caddy refused'):
+                    instances.sync_addresses(config)
+
+    def test_proxy_mode(self):
+        self.fake_code()
+        inst = self.instance()
+        inst.install([], demo=True)
+        inst.start()
+        self.assertIn('--proxy-mode', self.odoo_calls()[-1])
+
     def test_command_line(self):
         proc = subprocess.run([sys.executable, str(SCRIPTS / 'instances.py'), '--workspace', str(self.work),
                                'status', '--json'], capture_output=True, text=True)

@@ -3,14 +3,18 @@
 These scripts run several Odoo versions on your laptop, each at a fixed port. The dashboard
 page (in progress) and Claude both use them, so they always act the same way.
 
-| Port | Version |
-| --- | --- |
-| 8060 | the dashboard (in progress) |
-| 8061 | 20.0 |
-| 8062 | master (archived at the start) |
-| 8063 | 19.0 |
-| 8064 | 18.0 |
-| 8065 | saas-20.1 |
+| Address | Port | Version |
+| --- | --- | --- |
+| http://odoo.localhost | 8060 | the dashboard (in progress) |
+| http://odoo20.localhost | 8061 | 20.0 |
+| http://master.localhost | 8062 | master (archived at the start) |
+| http://odoo19.localhost | 8063 | 19.0 |
+| http://odoo18.localhost | 8064 | 18.0 |
+| http://saas-20-1.localhost | 8065 | saas-20.1 |
+
+Each version has its own address, so you can stay logged in to several versions at once. The
+addresses need Caddy, which `setup.sh` installs. Without it, use `http://127.0.0.1:<port>`, and
+only one version at a time keeps you logged in.
 
 The list is in `~/Documents/odoo/dashboard/instances.json`. It's created with these defaults
 the first time you run `instances.py`.
@@ -21,7 +25,7 @@ the first time you run `instances.py`.
 cd ~/Documents/odoo/odoo-writer-setup/scripts/odoo-dashboard
 python3 instances.py status             # every version and whether it runs
 python3 instances.py install 19.0       # download 19.0 and create its database with demo data
-python3 instances.py start 19.0         # then open http://127.0.0.1:8063
+python3 instances.py start 19.0         # then open http://odoo19.localhost
 python3 instances.py stop 19.0
 python3 instances.py update 19.0        # get the latest 19.0 code and update the database
 ```
@@ -36,12 +40,14 @@ to install apps, or `--no-demo` to skip demo data.
 - Databases: `dashboard_odoo20`, `dashboard_odoo19`, `dashboard_saas_20_1`, and so on. The
   scripts only change databases they created.
 - Logs: `~/Documents/odoo/dashboard/logs/<name>.log`.
+- Addresses: `/etc/caddy/odoo-dashboard.caddy`. `instances.py` rewrites it each time it runs, so
+  don't edit it by hand.
 
 ## Requirements
 
 - The one-time setup in [Run Odoo locally](../../docs/local-odoo-instance.md): PostgreSQL, and
   `odoo` and `enterprise` cloned in `~/Documents/odoo/`.
-- `uv`, installed by `setup.sh`.
+- `uv` and Caddy, installed by `setup.sh`.
 - Linux.
 
 ## Tests

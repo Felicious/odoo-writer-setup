@@ -13,6 +13,10 @@ team's defaults the first time. Each version runs from its own code copy in
 ~/Documents/odoo/versions/<version>/ (see odoo_versions.py), never from the main odoo and
 enterprise folders, and uses its own database, named dashboard_<name>.
 
+Each version also gets an address with no port, such as http://odoo20.localhost: Caddy (installed
+by setup.sh) forwards it to the version's port. This script writes Caddy's list of addresses,
+/etc/caddy/odoo-dashboard.caddy, whenever it runs. Without Caddy, use http://127.0.0.1:<port>.
+
 This script only touches what it made: version folders made by odoo_versions.py, databases
 marked as dashboard databases, and Odoo processes it started (it checks their command line).
 """
@@ -46,6 +50,8 @@ MARK = 'odoo_dashboard.managed'
 START_TIMEOUT = 300
 STOP_TIMEOUT = 60
 ODOO_TIMEOUT = 3600
+CADDY_MAIN = Path('/etc/caddy/Caddyfile')
+CADDY_FILE = Path(os.environ.get('ODOO_DASHBOARD_CADDY_FILE', '/etc/caddy/odoo-dashboard.caddy'))
 
 
 def address_name(version):
@@ -126,8 +132,9 @@ class Instance:
             state = 'not installed'
         else:
             state = 'stopped'
+        url = f'http://{self.name}.localhost' if addresses_enabled() else f'http://127.0.0.1:{self.port}'
         return {'version': self.version, 'name': self.name, 'port': self.port,
-                'url': f'http://127.0.0.1:{self.port}', 'address': f'{self.name}.localhost',
+                'url': url, 'address': f'{self.name}.localhost',
                 'database': self.database, 'state': state, 'log': str(self.log_file)}
 
     # --- running Odoo ---
@@ -198,7 +205,7 @@ class Instance:
         self.pid_file.parent.mkdir(parents=True, exist_ok=True)
         with open(self.log_file, 'a') as out:
             proc = subprocess.Popen(
-                self.odoo_args('--http-interface=127.0.0.1', f'--http-port={self.port}',
+                self.odoo_args('--http-interface=127.0.0.1', '--proxy-mode', f'--http-port={self.port}',
                                f'--gevent-port={self.port + 1000}'),
                 cwd=self.code.root / 'odoo', stdout=out, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
                 start_new_session=True)
@@ -247,6 +254,35 @@ class Instance:
         return result
 
 
+def addresses_enabled():
+    return CADDY_FILE.exists() and os.access(CADDY_FILE, os.W_OK) and shutil.which('caddy') is not None
+
+
+def caddy_sites(config):
+    """Caddy's list of addresses: the dashboard, then every version that isn't archived."""
+    sites = [('odoo', config['dashboard_port'])]
+    sites += [(address_name(v['version']), v['port']) for v in config['versions'] if not v.get('archived')]
+    blocks = [f'http://{name}.localhost {{\n\tbind 127.0.0.1 [::1]\n\treverse_proxy 127.0.0.1:{port}\n}}\n'
+              for name, port in sites]
+    return '# Written by odoo-writer-setup/scripts/odoo-dashboard/instances.py. Changes are overwritten.\n\n' \
+        + '\n'.join(blocks)
+
+
+def sync_addresses(config):
+    """Write Caddy's list of addresses and reload Caddy, if Caddy is set up and the list changed."""
+    if not addresses_enabled():
+        return False
+    text = caddy_sites(config)
+    if CADDY_FILE.read_text() == text:
+        return True
+    CADDY_FILE.write_text(text)
+    proc = subprocess.run(['caddy', 'reload', '--config', str(CADDY_MAIN), '--adapter', 'caddyfile'],
+                          capture_output=True, text=True)
+    if proc.returncode:
+        raise Stop(f'Caddy refused the new addresses: {proc.stderr.strip()[-500:]}')
+    return True
+
+
 def load_config(workspace):
     path = workspace / 'dashboard' / 'instances.json'
     if not path.exists():
@@ -289,6 +325,7 @@ def main():
     workspace = args.workspace.expanduser().resolve()
     try:
         config = load_config(workspace)
+        sync_addresses(config)
         if args.command == 'status':
             rows = [Instance(workspace, entry).status() for entry in config['versions']]
             if args.json:
