@@ -40,6 +40,13 @@ def text(params, key, default=''):
     return value
 
 
+def flag(params, key, default=None):
+    value = params.get(key, default)
+    if value is not None and not isinstance(value, bool):
+        raise Stop(f'{key} must be true or false.')
+    return value
+
+
 def names(params):
     apps = params.get('apps')
     if not isinstance(apps, list) or not all(isinstance(a, str) for a in apps):
@@ -49,14 +56,17 @@ def names(params):
 
 # Each action: what it does, and the message shown when it worked.
 ACTIONS = {
-    'install': (lambda inst, p: inst.install(inst.apps, inst.demo), 'Installed.'),
+    'install': (lambda inst, p: inst.install(inst.apps, flag(p, 'demo', True)), 'Installed.'),
     'update': (lambda inst, p: inst.update(), 'Updated to the latest code.'),
     'archive': (lambda inst, p: inst.archive(), None),
-    'unarchive': (lambda inst, p: inst.unarchive(), 'Unarchived. Install it to use it.'),
+    'unarchive': (lambda inst, p: inst.unarchive(), 'Unarchived.'),
+    'hide': (lambda inst, p: inst.hide(), None),
+    'show': (lambda inst, p: inst.show(), None),
+    'move-to-newer': (lambda inst, p: instances.move_to_newer(inst.workspace, inst.version), None),
     'start': (lambda inst, p: inst.start(), None),
     'stop': (lambda inst, p: inst.stop(), None),
     'apps': (lambda inst, p: inst.install_apps(names(p)), 'Apps installed.'),
-    'reset': (lambda inst, p: inst.reset(keep_apps=bool(p.get('keep_apps', True))), 'Reset done.'),
+    'reset': (lambda inst, p: inst.reset(keep_apps=flag(p, 'keep_apps', True), demo=flag(p, 'demo')), 'Reset done.'),
     'snapshot': (lambda inst, p: inst.save_snapshot(text(p, 'label')), 'Snapshot saved.'),
     'restore': (lambda inst, p: inst.restore_snapshot(text(p, 'id')), 'Snapshot restored.'),
     'delete-snapshot': (lambda inst, p: inst.delete_snapshot(text(p, 'id')), 'Snapshot deleted.'),
@@ -103,10 +113,13 @@ class Dashboard:
 
     def status(self):
         rows = []
-        for entry in self.config()['versions']:
+        config = self.config()
+        for entry in config['versions']:
             inst = instances.Instance(self.workspace, entry)
             if inst.archived:
                 state = 'archived'
+            elif inst.hidden:
+                state = 'hidden'
             elif inst.pid():
                 state = 'running' if instances.answers(inst.port) else 'starting'
             elif not self.is_installed(inst):
@@ -120,8 +133,10 @@ class Dashboard:
                          'open_url': inst.open_url() if state == 'running' else None,
                          'open_urls': self.open_urls(inst) if state == 'running' else {},
                          'state': state, 'busy': busy, 'error': error, 'done': done,
-                         'log': str(inst.log_file), 'apps': inst.apps})
-        config = self.config()
+                         'log': str(inst.log_file), 'apps': inst.apps, 'demo': inst.demo,
+                         'unstable': instances.is_unstable(inst.version),
+                         'archive_snapshot': entry.get('archive_snapshot') if inst.archived else None,
+                         'newer': instances.newer_saas(config, inst.version) if state not in ('archived', 'hidden') else None})
         tests = instances.list_tests(self.workspace)
         with self.lock:
             for test in tests:

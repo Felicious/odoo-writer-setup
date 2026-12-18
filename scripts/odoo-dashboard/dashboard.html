@@ -43,6 +43,7 @@
                   border: 1px solid var(--line); background: var(--card); color: var(--text); text-decoration: none; }
   .split { position: relative; display: flex; }
   .split .open { border-radius: 6px 0 0 6px; }
+  .split > button:first-child { border-radius: 6px 0 0 6px; }
   .split .more-users { border-radius: 0 6px 6px 0; padding: 6px 8px; margin-left: 1px;
                        background: var(--accent); border-color: var(--accent); color: var(--accent-text); }
   .users { position: absolute; right: 0; top: calc(100% + 4px); z-index: 5; min-width: 260px; padding: 4px 0;
@@ -52,6 +53,13 @@
   .users a:hover, .users a:focus-visible { background: var(--bg); }
   .users small { color: var(--muted); }
   .users p { margin: 4px 12px 2px; color: var(--muted); font-size: 12px; }
+  .users button { display: block; width: 100%; text-align: left; border: none; border-radius: 0; background: none;
+                  padding: 6px 12px; }
+  .users button:hover, .users button:focus-visible { background: var(--bg); }
+  .tag { font-size: 12px; font-weight: 600; color: var(--warn); border: 1px solid var(--warn); border-radius: 4px;
+         padding: 0 5px; vertical-align: 2px; }
+  dialog .users { top: auto; bottom: calc(100% + 4px); }
+  .newer { grid-column: 1 / -1; font-size: 14px; margin: 4px 0 0; }
   .open, .primary { background: var(--accent); border-color: var(--accent); color: var(--accent-text); }
   .danger { background: var(--bad); border-color: var(--bad); color: #fff; }
   button:disabled { opacity: .5; cursor: default; }
@@ -141,11 +149,12 @@
 <script>
 const LABELS = {
   running: 'Running', starting: 'Starting…', stopped: 'Stopped',
-  'not installed': 'Not installed', archived: 'Archived',
+  'not installed': 'Not installed', archived: 'Archived', hidden: 'Hidden', hide: 'Hiding…', show: 'Showing…',
+  'move-to-newer': 'Moving to the newer version… (a few minutes)',
   start: 'Starting…', stop: 'Stopping…', apps: 'Installing apps…', reset: 'Resetting…',
   snapshot: 'Saving a snapshot…', restore: 'Restoring a snapshot…', 'delete-snapshot': 'Deleting a snapshot…',
   install: 'Installing… (downloads about 2.4 GB, takes a few minutes)', archive: 'Archiving…',
-  unarchive: 'Unarchiving…', update: 'Updating… (a few minutes)', template: 'Building its quick test template…',
+  unarchive: 'Unarchiving… (downloads the code, a few minutes)', update: 'Updating… (a few minutes)', template: 'Building its quick test template…',
 };
 const list = document.getElementById('versions');
 const problem = document.getElementById('problem');
@@ -156,7 +165,8 @@ const USER_LABELS = {
   admin: ['admin', 'administrator'], demo: ['demo', 'internal user'],
   light: ['light', 'internal user, basic access'], portal: ['portal', 'portal user'],
 };
-let usersMenuOf = null;  // the version whose "Open as" menu is open, kept across refreshes
+let versions = {};  // the last status of each version, by name
+let openMenu = null;  // the open ▾ menu, such as "users:20.0", kept across refreshes
 
 function el(tag, attrs = {}, ...children) {
   const node = document.createElement(tag);
@@ -195,7 +205,7 @@ async function getJson(path) {
 // --- dialogs ---
 
 function openDialog(title, ...content) {
-  dialog.replaceChildren(el('h2', { id: 'dialog-title' }, title), ...content);
+  dialog.replaceChildren(el('h2', { id: 'dialog-title' }, title), ...content.filter(part => part !== null));
   if (!dialog.open) dialog.showModal();
 }
 
@@ -348,29 +358,66 @@ function archiveDialog(v) {
   const installed = v.state !== 'not installed';
   confirmDialog(`Archive ${v.version}?`,
     installed
-      ? `${v.version} is hidden from the list, and its code and database are deleted, which frees about 2 GB. `
-        + 'The database is first saved as the snapshot “Before archiving”, and its snapshots are kept: '
-        + 'to come back, unarchive it, install it and restore that snapshot.'
-      : `${v.version} is hidden from the list. You can unarchive it at any time.`,
+      ? `This deletes the code and the database of ${v.version}, which frees about 2 GB. The database is saved `
+        + 'first as the snapshot “Before archiving”. Unarchive downloads the code again and brings the database '
+        + 'back from that snapshot, updated to the latest code.'
+      : `${v.version} goes to the archived versions at the bottom of the page. You can unarchive it at any time.`,
     'Archive', () => act('archive', v.version));
+}
+
+function hideDialog(v) {
+  confirmDialog(`Hide ${v.version}?`,
+    `${v.version} stops and goes to the hidden versions at the bottom of the page. Its code and database are kept, `
+    + 'and you can show it again at any time.', 'Hide', () => act('hide', v.version), false);
+}
+
+function moveDialog(v) {
+  const newer = versions[v.newer] || {};
+  const install = newer.state === 'not installed'
+    ? `This installs ${v.newer}${v.apps.length ? ' with the same apps (' + v.apps.join(', ') + ')' : ''}`
+      + `${v.demo ? ' and demo data' : ', without demo data'}, then hides ${v.version}. Installing takes a few minutes.`
+    : `${v.newer} is already installed. This hides ${v.version}`
+      + `${v.state === 'running' ? ` and starts ${v.newer}` : ''}.`;
+  confirmDialog(`Move to ${v.newer}?`,
+    `${install} Your changes in ${v.version} are not copied: data can't move from one version to another. `
+    + `The database of ${v.version} is kept, and you can show it again under the hidden versions.`,
+    `Move to ${v.newer}`, () => act('move-to-newer', v.version), false);
 }
 
 function resetDialog(v) {
   const keep = el('input', { type: 'checkbox', checked: true });
-  const reset = el('button', { type: 'button', class: 'danger', onclick: () => {
-    dialog.close(); act('reset', v.version, { keep_apps: v.apps.length ? keep.checked : true });
-  } }, `Reset ${v.version}`);
+  const doReset = demo => { dialog.close(); act('reset', v.version, { keep_apps: v.apps.length ? keep.checked : true, demo }); };
+  const reset = el('button', { type: 'button', class: 'danger', onclick: () => doReset(true) }, `Reset ${v.version}`);
   openDialog(`Reset ${v.version}?`,
     el('p', {}, 'This deletes the database of this version, with all your changes, and creates a new one with demo data. '
-      + 'It takes a few minutes.'),
+      + 'It takes a few minutes. To start without demo data, use ▾.'),
     el('p', { class: 'muted' }, 'The current database is saved first as the snapshot “Automatic, before reset”, '
       + 'so you can go back with Snapshots.'),
     v.apps.length ? el('label', { class: 'check' }, keep, `Install the same apps again: ${v.apps.join(', ')}`) : null,
-    el('div', { class: 'buttons' }, closeButton(), reset));
+    el('div', { class: 'buttons' }, closeButton(), splitButton(reset, `More ways to reset ${v.version}`, null,
+      el('button', { type: 'button', role: 'menuitem', onclick: () => doReset(false) }, 'Reset without demo data'))));
   reset.focus();
 }
 
 // --- the list of versions ---
+
+// A button with a ▾ next to it that opens a small menu. key names the menu in openMenu; without a
+// key (in a dialog, which is not redrawn), the menu opens and closes by itself.
+function splitButton(main, label, key, ...items) {
+  const split = el('div', { class: 'split' }, main);
+  const menu = el('div', { class: 'users', role: 'menu' }, ...items);
+  const isOpen = key ? openMenu === key : false;
+  menu.hidden = !isOpen;
+  const toggle = el('button', { type: 'button', class: 'more-users', 'aria-label': label, 'aria-haspopup': 'true',
+    'aria-expanded': String(isOpen), disabled: main.disabled, onclick: event => {
+      event.stopPropagation();
+      if (key) { openMenu = isOpen ? null : key; refresh(); return; }
+      menu.hidden = !menu.hidden;
+      toggle.setAttribute('aria-expanded', String(!menu.hidden));
+    } }, '▾');
+  split.append(toggle, menu);
+  return split;
+}
 
 function row(v) {
   const state = v.busy || v.state;
@@ -380,26 +427,21 @@ function row(v) {
     const open = el('a', { class: 'open', href: v.open_url || v.url, target: '_blank', rel: 'noopener noreferrer' }, 'Open');
     const users = Object.entries(v.open_urls || {});
     if (users.length > 1) {
-      const menuOpen = usersMenuOf === v.version;
-      const toggle = el('button', { type: 'button', class: 'more-users', 'aria-label': `Open ${v.version} as another user`,
-        'aria-haspopup': 'true', 'aria-expanded': String(menuOpen),
-        onclick: event => { event.stopPropagation(); usersMenuOf = menuOpen ? null : v.version; refresh(); } }, '▾');
-      const split = el('div', { class: 'split' }, open, toggle);
-      if (menuOpen) {
-        split.append(el('div', { class: 'users', role: 'menu' },
-          el('p', {}, 'Open as'),
-          ...users.map(([user, url]) => el('a', { role: 'menuitem', href: url, target: '_blank', rel: 'noopener noreferrer',
-            onclick: () => { usersMenuOf = null; refresh(); } },
-            USER_LABELS[user][0], ' ', el('small', {}, `(${USER_LABELS[user][1]})`))),
-          el('p', {}, 'This logs out the other user of this version in this browser.')));
-      }
-      actions.append(split);
+      actions.append(splitButton(open, `Open ${v.version} as another user`, `users:${v.version}`,
+        el('p', {}, 'Open as'),
+        ...users.map(([user, url]) => el('a', { role: 'menuitem', href: url, target: '_blank', rel: 'noopener noreferrer',
+          onclick: () => { openMenu = null; refresh(); } },
+          USER_LABELS[user][0], ' ', el('small', {}, `(${USER_LABELS[user][1]})`))),
+        el('p', {}, 'This logs out the other user of this version in this browser.')));
     } else {
       actions.append(open);
     }
   }
   if (v.state === 'not installed') {
-    actions.append(el('button', { class: 'primary', onclick: () => act('install', v.version), disabled: v.busy }, 'Install'));
+    const install = el('button', { class: 'primary', onclick: () => act('install', v.version), disabled: v.busy }, 'Install');
+    actions.append(splitButton(install, `More ways to install ${v.version}`, `install:${v.version}`,
+      el('button', { type: 'button', role: 'menuitem', onclick: () => { openMenu = null; act('install', v.version, { demo: false }); } },
+        'Install without demo data')));
   } else if (v.state === 'stopped') {
     actions.append(el('button', { onclick: () => act('start', v.version), disabled: v.busy }, 'Start'));
   } else if (v.state === 'running' || v.state === 'starting') {
@@ -408,22 +450,28 @@ function row(v) {
   const card = el('section', { class: `version ${v.busy ? 'busy' : v.state}`, 'aria-label': `Odoo ${v.version}` },
     el('div', {},
       el('span', { class: 'name' }, v.version), ' ',
+      v.unstable ? el('span', { class: 'tag', title: 'master changes every day and can break' }, 'Unstable') : null, ' ',
       el('span', { class: 'state' }, el('span', { class: 'dot', 'aria-hidden': 'true' }), LABELS[state] || state)),
     el('div', { class: 'address' }, v.state === 'running'
       ? el('a', { href: v.url, target: '_blank', rel: 'noopener' }, v.url.replace('http://', ''))
       : v.url.replace('http://', '')),
     actions);
   const archive = el('button', { onclick: () => archiveDialog(v), disabled: v.busy }, 'Archive');
+  const hide = el('button', { onclick: () => hideDialog(v), disabled: v.busy }, 'Hide');
   if (installed) {
     card.append(el('div', { class: 'tools' },
       el('button', { onclick: () => appsDialog(v), disabled: v.busy }, 'Apps'),
       el('button', { onclick: () => snapshotsDialog(v), disabled: v.busy }, 'Snapshots'),
       el('button', { onclick: () => resetDialog(v), disabled: v.busy }, 'Reset'),
       el('button', { onclick: () => updateDialog(v), disabled: v.busy }, 'Update'),
-      archive));
+      hide, archive));
   } else {
     if (!v.busy) card.append(el('p', { class: 'note' }, 'Install downloads about 2.4 GB and takes a few minutes.'));
-    card.append(el('div', { class: 'tools' }, archive));
+    card.append(el('div', { class: 'tools' }, hide, archive));
+  }
+  if (v.newer && installed && !v.busy) {
+    card.append(el('p', { class: 'newer' }, `${v.newer} is out. `,
+      el('button', { type: 'button', class: 'linkish', onclick: () => moveDialog(v) }, `Move to ${v.newer}`)));
   }
   if (v.error) {
     card.append(el('p', { class: 'error' }, v.error, ' Details in ', el('code', {}, v.log), '.'));
@@ -437,13 +485,22 @@ async function refresh() {
   try {
     const data = await getJson('/api/status');
     if (problem.dataset.offline) { showProblem(''); delete problem.dataset.offline; }
-    list.replaceChildren(...data.versions.filter(v => v.state !== 'archived' || v.busy).map(row));
-    const hidden = data.versions.filter(v => v.state === 'archived' && !v.busy);
+    versions = Object.fromEntries(data.versions.map(v => [v.version, v]));
+    const away = v => (v.state === 'archived' || v.state === 'hidden') && !v.busy;
+    list.replaceChildren(...data.versions.filter(v => !away(v)).map(row));
+    const hidden = data.versions.filter(away);
     archived.hidden = hidden.length === 0;
-    archived.querySelector('summary').textContent = `Archived versions (${hidden.length})`;
+    archived.querySelector('summary').textContent = `Hidden and archived versions (${hidden.length})`;
     archived.querySelector('ul').replaceChildren(...hidden.map(v => el('li', {},
-      el('div', {}, el('span', { class: 'label' }, v.version), el('small', {}, `Port ${v.port}`)),
-      el('button', { type: 'button', onclick: () => act('unarchive', v.version) }, 'Unarchive'))));
+      el('div', {}, el('span', { class: 'label' }, v.version, v.unstable ? ' ' : '',
+        v.unstable ? el('span', { class: 'tag' }, 'Unstable') : ''),
+        el('small', {}, v.state === 'hidden' ? `Hidden · code and database kept · port ${v.port}`
+          : v.archive_snapshot ? 'Archived · Unarchive downloads the code and brings the database back'
+            : 'Archived · never installed')),
+      v.error ? el('small', { class: 'error' }, v.error) : null,
+      v.state === 'hidden'
+        ? el('button', { type: 'button', onclick: () => act('show', v.version) }, 'Show')
+        : el('button', { type: 'button', onclick: () => act('unarchive', v.version) }, 'Unarchive'))));
     showTests(data);
   } catch (error) {
     problem.dataset.offline = '1';
@@ -453,9 +510,9 @@ async function refresh() {
   }
 }
 
-document.addEventListener('click', () => { if (usersMenuOf) { usersMenuOf = null; refresh(); } });
+document.addEventListener('click', () => { if (openMenu) { openMenu = null; refresh(); } });
 document.addEventListener('keydown', event => {
-  if (event.key === 'Escape' && usersMenuOf) { usersMenuOf = null; refresh(); }
+  if (event.key === 'Escape' && openMenu) { openMenu = null; refresh(); }
 });
 
 const askApps = document.getElementById('ask-apps');

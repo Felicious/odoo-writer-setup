@@ -7,7 +7,7 @@ page and Claude both use them, so they always act the same way.
 | --- | --- | --- |
 | http://odoo.localhost | 8060 | the dashboard |
 | http://odoo20.localhost | 8061 | 20.0 |
-| http://master.localhost | 8062 | master (archived at the start) |
+| http://master.localhost | 8062 | master (unstable, archived at the start) |
 | http://odoo19.localhost | 8063 | 19.0 |
 | http://odoo18.localhost | 8064 | 18.0 |
 | http://saas-20-1.localhost | 8065 | saas-20.1 |
@@ -19,8 +19,9 @@ Each version has its own address, so you can stay logged in to several versions 
 addresses need Caddy, which `setup.sh` installs. Without it, use `http://127.0.0.1:<port>`, and
 only one version at a time keeps you logged in.
 
-The list is in `~/Documents/odoo/dashboard/instances.json`. It's created with these defaults
-the first time you run `instances.py`.
+The list is in `~/Documents/odoo/.odoo-dashboard/instances.json`. It's created with these defaults
+the first time you run `instances.py`. master is marked **Unstable**: it changes every day and can
+break.
 
 ## Dashboard
 
@@ -65,14 +66,22 @@ Each version also has:
 - **Update**: download the latest code of the version and update its database. Your changes and
   the demo data are kept, and the database is saved first as an automatic snapshot.
 - **Reset**: delete the database and create a new one with demo data, with or without the apps
-  you installed.
+  you installed. To start without demo data, use **▾** next to the Reset button.
 
 - **Install**: for a version that isn't installed yet. It downloads about 2.4 GB and takes a few
-  minutes.
+  minutes, and loads demo data. To install without demo data, use **▾** next to **Install**.
+- **Hide**: stop a version and take it off the list and its address. Its code and database stay.
+  Hidden versions are listed at the bottom of the page, where **Show** brings them back.
 - **Archive**: for a version you rarely use. It saves the database as a snapshot named "Before
   archiving", then deletes the version's code and database, which frees about 2 GB. Archived
-  versions are listed at the bottom of the page, where **Unarchive** brings them back. Then
-  install the version and restore the snapshot.
+  versions are listed at the bottom of the page. **Unarchive** downloads the code again and brings
+  the database back from that snapshot, updated to the latest code.
+
+When a newer saas version is on the list (the dashboard adds them once a day), the older saas
+versions show **Move to saas-…**. It installs the newer version with the same apps and demo data
+setting (if it isn't installed yet), starts it if the older one was running, and hides the older
+one. Your changes in the older version aren't copied: data can't move from one version to
+another.
 
 ## Quick tests
 
@@ -116,10 +125,12 @@ python3 instances.py apps 19.0 --install sale,mrp
 python3 instances.py snapshot 19.0 --label "Before the MRP video"
 python3 instances.py snapshots 19.0     # list them, with their ids
 python3 instances.py restore 19.0 <id>
-python3 instances.py reset 19.0         # add --no-apps to leave out the apps you installed
+python3 instances.py reset 19.0         # add --no-apps to leave out your apps, --no-demo for no demo data
 python3 instances.py add saas-19.4      # then install it
 python3 instances.py archive saas-19.4
 python3 instances.py unarchive saas-19.4
+python3 instances.py hide saas-20.1     # and: show saas-20.1
+python3 instances.py move-to-newer saas-20.1
 python3 instances.py check-new          # add saas versions newer than those on the list
 python3 instances.py test-apps sale_management,mrp   # the apps of the quick test templates
 python3 instances.py test 20.0          # a quick test; prints its address and id
@@ -136,12 +147,12 @@ to install apps, or `--no-demo` to skip demo data.
   `enterprise` folders are never used or changed.
 - Databases: `dashboard_odoo20`, `dashboard_odoo19`, `dashboard_saas_20_1`, and so on. The
   scripts only change databases they created.
-- Logs: `~/Documents/odoo/dashboard/logs/<name>.log`.
+- Logs: `~/Documents/odoo/.odoo-dashboard/logs/<name>.log`.
 - Login without a password: the add-on `addons/dashboard_autologin`, loaded by every dashboard
   version but installed in no database.
-- Snapshots: `~/Documents/odoo/dashboard/snapshots/<name>/`. For 19.0 with Sales and
+- Snapshots: `~/Documents/odoo/snapshots/<name>/`. For 19.0 with Sales and
   Manufacturing, one snapshot takes about 17 MB and a few seconds.
-- Settings of each version (installed apps, demo data): `~/Documents/odoo/dashboard/instances.json`.
+- Settings of each version (installed apps, demo data): `~/Documents/odoo/.odoo-dashboard/instances.json`.
 - Addresses: `/etc/caddy/odoo-dashboard.caddy`. `instances.py` rewrites it each time it runs, so
   don't edit it by hand.
 

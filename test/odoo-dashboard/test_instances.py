@@ -138,7 +138,7 @@ class InstancesTest(unittest.TestCase):
             patcher.start()
             self.addCleanup(patcher.stop)
         self.ports = free_ports(2)
-        config = self.work / 'dashboard' / 'instances.json'
+        config = self.work / '.odoo-dashboard' / 'instances.json'
         config.parent.mkdir(parents=True)
         config.write_text(json.dumps({'dashboard_port': 1, 'versions': [
             {'version': '20.0', 'port': self.ports[0]},
@@ -322,14 +322,88 @@ class InstancesTest(unittest.TestCase):
         self.assertEqual((snapshot['id'], snapshot['automatic']), (result['snapshot'], False))
         self.assertTrue(snapshot['label'].startswith('Before archiving, '))
         self.assertTrue(self.instance().archived)
+        self.assertEqual(snapshot['id'], self.instance().entry['archive_snapshot'])
+        self.assertTrue((self.work / 'snapshots' / 'odoo20' / snapshot['id'] / 'info.json').exists())
         for action in (inst.start, inst.reset, lambda: inst.install([], True)):
             with self.assertRaisesRegex(instances.Stop, 'archived'):
                 action()
-        self.assertEqual(self.instance().unarchive()['state'], 'not installed')
-        inst = self.instance()
-        inst.install(inst.apps, inst.demo)
+        # Unarchive: the code comes back (newer), and the database from the snapshot, updated.
+        state = inst.code.root / '.start-odoo.json'
+        state.write_text(json.dumps({**json.loads(state.read_text()), 'odoo': 'c' * 40}))
+        calls = len(self.odoo_calls())
+        with mock.patch.object(instances.Version, 'setup') as setup, mock.patch.object(instances.Version, 'update'):
+            result = self.instance().unarchive()
+        setup.assert_called_once()
+        self.assertEqual((result['state'], result['restored']), ('stopped', snapshot['id']))
         self.assertIn('sale', self.db()['modules'])
-        self.assertEqual(len(inst.snapshots()), 1)
+        self.assertTrue(any('-u' in c for c in self.odoo_calls()[calls:]))
+        inst = self.instance()
+        self.assertEqual((inst.apps, inst.entry['db_code']['odoo'], inst.entry['archive_snapshot']), (['sale'], 'c' * 40, None))
+        self.assertEqual(len(inst.snapshots()), 1)  # the snapshot is kept
+
+    def test_unarchive_without_snapshot(self):
+        self.fake_code()
+        inst = self.instance()
+        with mock.patch.object(instances.Version, 'check_untouched'), mock.patch.object(instances.Version, 'remove'):
+            self.assertIsNone(inst.archive()['snapshot'])
+        with mock.patch.object(instances.Version, 'setup') as setup:
+            self.assertEqual(self.instance().unarchive()['state'], 'not installed')
+        setup.assert_not_called()
+
+    def test_hide_and_show(self):
+        inst = self.installed()
+        inst.start()
+        self.assertEqual(inst.hide()['state'], 'hidden')
+        self.assertIsNone(inst.pid())
+        self.assertIsNotNone(self.db())  # the database and the code stay
+        self.assertNotIn('odoo20', instances.caddy_sites(instances.load_config(self.work)))
+        with self.assertRaisesRegex(instances.Stop, 'hidden'):
+            self.instance().start()
+        with self.assertRaisesRegex(instances.Stop, 'hidden'):
+            instances.start_test(self.work, '20.0')
+        self.assertEqual(self.instance().show()['state'], 'stopped')
+        self.assertIn('odoo20', instances.caddy_sites(instances.load_config(self.work)))
+
+    def test_move_to_newer(self):
+        instances.change_config(self.work, lambda config: config['versions'].append({'version': 'saas-19.4', 'port': 3}))
+        config = instances.load_config(self.work)
+        self.assertEqual(instances.newer_saas(config, 'saas-19.4'), 'saas-20.1')
+        self.assertIsNone(instances.newer_saas(config, 'saas-20.1'))
+        self.assertIsNone(instances.newer_saas(config, '20.0'))
+        self.fake_code('saas-19.4')
+        self.fake_code('saas-20.1')
+        old = self.instance('saas-19.4')
+        old.install(['sale'], demo=False)
+        old.port = free_ports(1)[0]
+        instances.update_entry(self.work, 'saas-19.4', {'port': old.port})
+        old.start()
+        self.started.append(self.instance('saas-20.1'))
+        result = instances.move_to_newer(self.work, 'saas-19.4')
+        self.assertEqual((result['to'], result['status']['state']), ('saas-20.1', 'running'))
+        new = self.instance('saas-20.1')
+        self.assertEqual((new.apps, new.demo), (['sale'], False))
+        self.assertIn('sale', self.db('dashboard_saas_20_1')['modules'])
+        self.assertEqual(self.instance('saas-19.4').status()['state'], 'hidden')
+        self.assertIsNotNone(self.db('dashboard_saas_19_4'))  # kept
+        with self.assertRaisesRegex(instances.Stop, 'No saas version newer'):
+            instances.move_to_newer(self.work, 'saas-20.1')
+
+    def test_reset_without_demo(self):
+        inst = self.installed()
+        calls = len(self.odoo_calls())
+        inst.reset(demo=False)
+        self.assertFalse(any('--with-demo' in c for c in self.odoo_calls()[calls:]))
+        inst = self.instance()
+        self.assertFalse(inst.demo)
+        calls = len(self.odoo_calls())
+        inst.reset()  # keeps the version's setting
+        self.assertFalse(any('--with-demo' in c for c in self.odoo_calls()[calls:]))
+        inst.reset(demo=True)
+        self.assertTrue(self.instance().demo)
+
+    def test_unstable(self):
+        self.assertTrue(self.instance('master').status()['unstable'])
+        self.assertFalse(self.instance().status()['unstable'])
 
     def test_archive_keeps_everything_if_the_code_was_changed(self):
         inst = self.installed()
@@ -437,7 +511,7 @@ class InstancesTest(unittest.TestCase):
         config = instances.load_config(work)
         self.assertEqual([(v['version'], v['port']) for v in config['versions']],
                          [('20.0', 8061), ('master', 8062), ('19.0', 8063), ('18.0', 8064), ('saas-20.1', 8065)])
-        self.assertTrue((work / 'dashboard' / 'instances.json').exists())
+        self.assertTrue((work / '.odoo-dashboard' / 'instances.json').exists())
 
     def test_install_start_stop(self):
         self.fake_code()

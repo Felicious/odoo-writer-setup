@@ -28,6 +28,8 @@ class FakeInstance:
     def __init__(self, workspace, entry):
         self.version, self.port = entry['version'], entry['port']
         self.archived = entry.get('archived', False)
+        self.hidden = entry.get('hidden', False)
+        self.workspace = workspace
         self.log_file = Path('/logs') / f'{self.version}.log'
 
     def pid(self):
@@ -64,8 +66,8 @@ class FakeInstance:
     def install_apps(self, apps):
         self.calls.append(('apps', apps))
 
-    def reset(self, keep_apps):
-        self.calls.append(('reset', keep_apps))
+    def reset(self, keep_apps, demo=None):
+        self.calls.append(('reset', keep_apps, demo))
 
     def save_snapshot(self, label):
         self.calls.append(('snapshot', label))
@@ -94,6 +96,12 @@ class FakeInstance:
 
     def unarchive(self):
         self.calls.append(('unarchive',))
+
+    def hide(self):
+        self.calls.append(('hide',))
+
+    def show(self):
+        self.calls.append(('show',))
 
 
 class DashboardTest(unittest.TestCase):
@@ -193,7 +201,8 @@ class DashboardTest(unittest.TestCase):
     def test_actions_with_params(self):
         for path, params, call, message in [
                 ('/api/apps/20.0', {'apps': ['sale', 'mrp']}, ('apps', ['sale', 'mrp']), 'Apps installed.'),
-                ('/api/reset/20.0', {'keep_apps': False}, ('reset', False), 'Reset done.'),
+                ('/api/reset/20.0', {'keep_apps': False}, ('reset', False, None), 'Reset done.'),
+                ('/api/reset/20.0', {'demo': False}, ('reset', True, False), 'Reset done.'),
                 ('/api/snapshot/20.0', {'label': 'Demo'}, ('snapshot', 'Demo'), 'Snapshot saved.'),
                 ('/api/restore/20.0', {'id': '20261218-101500'}, ('restore', '20261218-101500'),
                  'Snapshot restored.'),
@@ -211,6 +220,9 @@ class DashboardTest(unittest.TestCase):
         self.post('/api/restore/20.0', {'id': 'bad'})
         self.wait_idle('20.0')
         self.assertEqual(self.row('20.0')['error'], '19.0 has no snapshot bad.')
+        self.post('/api/reset/20.0', {'demo': 'no'})
+        self.wait_idle('20.0')
+        self.assertEqual(self.row('20.0')['error'], 'demo must be true or false.')
         status, _ = self.request('POST', '/api/reset/20.0', {'X-Odoo-Dashboard': '1'}, body='not json')
         self.assertEqual(status, 400)
         status, _ = self.request('POST', '/api/reset/20.0', {'X-Odoo-Dashboard': '1'}, body='[1]')
@@ -218,11 +230,20 @@ class DashboardTest(unittest.TestCase):
         self.assertEqual(FakeInstance.calls, [])
 
     def test_install_archive_unarchive(self):
-        for action, call in (('install', ('install', ['sale'], True)), ('archive', ('archive',)),
-                             ('unarchive', ('unarchive',))):
-            self.assertEqual(self.post(f'/api/{action}/20.0')[0], 202)
+        for action, params, call in (('install', {}, ('install', ['sale'], True)),
+                                     ('install', {'demo': False}, ('install', ['sale'], False)),
+                                     ('archive', {}, ('archive',)), ('unarchive', {}, ('unarchive',)),
+                                     ('hide', {}, ('hide',)), ('show', {}, ('show',))):
+            self.assertEqual(self.post(f'/api/{action}/20.0', params)[0], 202)
             self.wait_idle('20.0')
             self.assertEqual(FakeInstance.calls[-1], call)
+
+    def test_move_to_newer(self):
+        moved = []
+        with mock.patch.object(instances, 'move_to_newer', lambda workspace, version: moved.append(version)):
+            self.assertEqual(self.post('/api/move-to-newer/20.0', {})[0], 202)
+            self.wait_idle('20.0')
+        self.assertEqual(moved, ['20.0'])
 
     def test_add_version(self):
         added = []

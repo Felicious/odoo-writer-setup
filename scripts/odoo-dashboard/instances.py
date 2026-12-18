@@ -8,14 +8,18 @@
     instances.py stop <version>                      stop it
     instances.py update <version>                    get the latest code and update the database
     instances.py apps <version> [--install a,b]      list the apps, or install some
-    instances.py reset <version> [--no-apps]         delete the database and create it again
+    instances.py reset <version> [--no-apps] [--no-demo | --demo]
+                                                     delete the database and create it again
     instances.py snapshots <version>                 list the saved snapshots
     instances.py snapshot <version> [--label text]   save the database and its files
     instances.py restore <version> <id>              go back to a snapshot
     instances.py delete-snapshot <version> <id>      delete a snapshot
     instances.py add <version>                       add a version, such as saas-19.4, at the next port
-    instances.py archive <version>                   hide it and delete its code and database
-    instances.py unarchive <version>                 show it again (then install it)
+    instances.py archive <version>                   save a snapshot, delete its code and database
+    instances.py unarchive <version>                 download the code, bring the database back
+    instances.py hide <version>                      stop it and take it off the list (keeps it all)
+    instances.py show <version>                      put a hidden version back on the list
+    instances.py move-to-newer <version>             install the newer saas version, hide this one
     instances.py check-new                           add saas versions newer than those on the list
 
 Quick tests (for Claude's workflows: a throwaway copy of a version, deleted when done):
@@ -26,7 +30,8 @@ Quick tests (for Claude's workflows: a throwaway copy of a version, deleted when
     instances.py test-stop <id>                      stop a quick test and delete its database
     instances.py template <version>                  build the template now (test does it if needed)
 
-The list of versions is in ~/Documents/odoo/dashboard/instances.json. It is created with the
+The list of versions is in ~/Documents/odoo/.odoo-dashboard/instances.json, with the logs and the
+PID and token files. Snapshots are in ~/Documents/odoo/snapshots/<name>/. It is created with the
 team's defaults the first time. Each version runs from its own code copy in
 ~/Documents/odoo/versions/<version>/ (see odoo_versions.py), never from the main odoo and
 enterprise folders, and uses its own database, named dashboard_<name>.
@@ -42,14 +47,20 @@ Each version's settings are kept in instances.json: "apps" (the apps installed w
 which Reset installs again) and "demo" (false if it was installed without demo data).
 
 Archive saves the database as a snapshot named "Before archiving", then deletes the version's code
-copy and database (about 2 GB). Its snapshots are kept: after Unarchive and Install, restore it.
+copy and database (about 2 GB). Unarchive downloads the code again, restores that snapshot and
+updates it to the latest code (-u all). Hide only stops a version and takes it off the list and
+the addresses; its code and database stay.
 
 New saas versions: check-new adds every saas branch of odoo and enterprise that is newer than the
-newest saas version on the list. The dashboard runs it once a day.
+newest saas version on the list, not installed. The dashboard runs it once a day, and offers on
+the older saas versions to move to the newer one: move-to-newer installs it with the same apps
+and demo data setting, and hides the older one. Data can't move between versions.
+
+master is unstable: the dashboard marks it so.
 
 Open, without the login page: start loads the add-on in addons/dashboard_autologin (as a
 server-wide module, so no database contains it) and writes a new random token in the database and
-in dashboard/run/<name>.token. http://<address>/dashboard/login?token=<token> logs the browser in
+in .odoo-dashboard/run/<name>.token. http://<address>/dashboard/login?token=<token> logs the browser in
 as admin. Without the right token, it shows the usual login page.
 
 Quick tests: each version has a template database (dashboard_<name>_template) with demo data and
@@ -120,6 +131,15 @@ CADDY_MAIN = Path('/etc/caddy/Caddyfile')
 CADDY_FILE = Path(os.environ.get('ODOO_DASHBOARD_CADDY_FILE', '/etc/caddy/odoo-dashboard.caddy'))
 
 
+def state_dir(workspace):
+    """The dashboard's own files: instances.json, logs, PID and token files."""
+    return workspace / '.odoo-dashboard'
+
+
+def is_unstable(version):
+    return version == 'master'
+
+
 def address_name(version):
     """20.0 -> odoo20, saas-20.1 -> saas-20-1, master -> master."""
     if version.endswith('.0') and version[:-2].isdigit():
@@ -175,14 +195,15 @@ class Instance:
         self.version = entry['version']
         self.port = entry['port']
         self.archived = entry.get('archived', False)
+        self.hidden = entry.get('hidden', False)
         self.name = name or address_name(self.version)
         self.database = 'dashboard_' + self.name.replace('-', '_')
         self.code = Version(workspace, self.version)
-        state = workspace / 'dashboard'
+        state = state_dir(workspace)
         self.log_file = state / 'logs' / f'{self.name}.log'
         self.pid_file = state / 'run' / f'{self.name}.pid'
         self.token_file = state / 'run' / f'{self.name}.token'
-        self.snapshot_dir = state / 'snapshots' / self.name
+        self.snapshot_dir = workspace / 'snapshots' / self.name
         self.filestore = FILESTORE / self.database
 
     @property
@@ -272,6 +293,8 @@ class Instance:
     def status(self):
         if self.archived:
             state = 'archived'
+        elif self.hidden:
+            state = 'hidden'
         elif self.pid():
             state = 'running' if answers(self.port) else 'starting'
         elif not self.is_installed():
@@ -282,7 +305,7 @@ class Instance:
                 'url': self.status_url(), 'address': f'{self.name}.localhost',
                 'database': self.database, 'state': state, 'log': str(self.log_file),
                 'open_url': self.open_url() if state == 'running' else None,
-                'apps': self.apps, 'demo': self.demo}
+                'apps': self.apps, 'demo': self.demo, 'unstable': is_unstable(self.version)}
 
     # --- running Odoo ---
 
@@ -317,6 +340,8 @@ class Instance:
     def check_active(self):
         if self.archived:
             raise Stop(f'{self.version} is archived.')
+        if self.hidden:
+            raise Stop(f'{self.version} is hidden. Show it on the dashboard first.')
 
     def install(self, apps, demo):
         self.check_active()
@@ -343,7 +368,8 @@ class Instance:
         return {**self.status(), 'installed': True}
 
     def archive(self):
-        """Hide the version: save its database as a snapshot, then delete its code copy and database."""
+        """Put the version away: save its database as a snapshot, then delete its code and database.
+        Unarchive brings both back."""
         if self.archived:
             return {**self.status(), 'archived': False}
         self.stop()
@@ -366,12 +392,56 @@ class Instance:
         if has_code:
             self.code.remove(confirmed=True)
         self.archived = True
-        self.save_settings(archived=True)
+        self.save_settings(archived=True, hidden=False, archive_snapshot=snapshot and snapshot['id'])
         return {**self.status(), 'archived': True, 'snapshot': snapshot and snapshot['id']}
 
     def unarchive(self):
+        """Download the code again, and bring the database back from the snapshot that Archive saved,
+        updated to the latest code. Without that snapshot, the version comes back not installed."""
+        if not self.archived:
+            return {**self.status(), 'unarchived': False}
         self.archived = False
         self.save_settings(archived=False)
+        snapshot_id = self.entry.get('archive_snapshot')
+        if not snapshot_id or not (self.snapshot_dir / snapshot_id / 'info.json').exists() or self.is_installed():
+            return {**self.status(), 'unarchived': True, 'restored': None}
+        folder = self.snapshot_folder(snapshot_id)
+        info = json.loads((folder / 'info.json').read_text())
+        self.code.setup()
+        self.code.update()
+        if self.database_exists():
+            raise Stop(f'A database named {self.database} exists, but the dashboard did not create it. '
+                       'Rename or delete it first.')
+        try:
+            self.load_snapshot(folder)
+        except (Stop, subprocess.CalledProcessError) as error:
+            self.drop_database()
+            raise Stop(f'{self.version} is back, but its database could not be restored: '
+                       f'{getattr(error, "stderr", None) or error} Install it, then restore the snapshot '
+                       f'"{info["label"]}".')
+        self.save_settings(apps=info.get('apps', []), demo=info.get('demo', True), archive_snapshot=None)
+        if info.get('code') != self.code_commits():
+            self.run_odoo('-u', 'all', what='Updating the restored database of')
+        self.save_settings(db_code=self.code_commits())
+        return {**self.status(), 'unarchived': True, 'restored': snapshot_id}
+
+    def hide(self):
+        """Stop the version and take it off the list and the addresses. Its code and database stay."""
+        if self.hidden or self.archived:
+            return {**self.status(), 'hidden': False}
+        self.stop()
+        for test in load_config(self.workspace).get('tests', []):
+            if test['version'] == self.version:
+                stop_test(self.workspace, test['id'])
+        self.hidden = True
+        self.save_settings(hidden=True)
+        sync_addresses(load_config(self.workspace))
+        return {**self.status(), 'hidden': True}
+
+    def show(self):
+        self.hidden = False
+        self.save_settings(hidden=False)
+        sync_addresses(load_config(self.workspace))
         return self.status()
 
     def start(self):
@@ -518,16 +588,18 @@ class Instance:
                            'Close any other program that uses it.')
         shutil.rmtree(self.filestore, ignore_errors=True)
 
-    def reset(self, keep_apps=True):
-        """Delete the database and create it again, with demo data and the saved apps."""
+    def reset(self, keep_apps=True, demo=None):
+        """Delete the database and create it again, with the saved apps, and demo data unless
+        demo is False (None: as the version has now)."""
         self.check_installed()
         apps = self.apps if keep_apps else []
+        demo = self.demo if demo is None else demo
 
         def reset():
             backup = self.save_snapshot(AUTOMATIC + 'reset', automatic=True)
             self.drop_database()
             try:
-                result = self.install(apps, self.demo)
+                result = self.install(apps, demo)
             except Stop as error:
                 raise Stop(f'{error} The old database is in the snapshot "{backup["label"]}".')
             return {**result, 'reset': True}
@@ -587,6 +659,19 @@ class Instance:
         shutil.rmtree(self.snapshot_folder(snapshot_id))
         return {'deleted': snapshot_id}
 
+    def load_snapshot(self, folder):
+        """Create the database and its files from a snapshot. The database must not exist."""
+        subprocess.run(['createdb', self.database], check=True, capture_output=True, text=True)
+        proc = subprocess.run(['pg_restore', '--no-owner', '--no-acl', '-d', self.database,
+                               str(folder / 'database.dump')], capture_output=True, text=True)
+        if proc.returncode or not self.is_managed():
+            raise Stop(f'Could not restore the database: {proc.stderr.strip()[-500:]}')
+        if (folder / 'filestore.tar').exists():
+            shutil.rmtree(self.filestore, ignore_errors=True)
+            self.filestore.mkdir(parents=True)
+            subprocess.run(['tar', '-xf', str(folder / 'filestore.tar'), '-C', str(self.filestore)],
+                           check=True, capture_output=True)
+
     def restore_snapshot(self, snapshot_id):
         """Replace the database with a snapshot. Updates it if the code changed since the snapshot."""
         self.check_installed()
@@ -599,15 +684,7 @@ class Instance:
             backup = self.save_snapshot(AUTOMATIC + 'restore', automatic=True, keep=snapshot_id)
             self.drop_database()
             try:
-                subprocess.run(['createdb', self.database], check=True, capture_output=True, text=True)
-                proc = subprocess.run(['pg_restore', '--no-owner', '--no-acl', '-d', self.database,
-                                       str(folder / 'database.dump')], capture_output=True, text=True)
-                if proc.returncode or not self.is_managed():
-                    raise Stop(f'Could not restore the database: {proc.stderr.strip()[-500:]}')
-                if (folder / 'filestore.tar').exists():
-                    self.filestore.mkdir(parents=True)
-                    subprocess.run(['tar', '-xf', str(folder / 'filestore.tar'), '-C', str(self.filestore)],
-                                   check=True, capture_output=True)
+                self.load_snapshot(folder)
             except (Stop, subprocess.CalledProcessError) as error:
                 message = error if isinstance(error, Stop) else f'Restore failed: {error.stderr or error}'
                 raise Stop(f'{message} The database before the restore is in the snapshot "{backup["label"]}".')
@@ -622,7 +699,7 @@ class Instance:
 
 def change_config(workspace, change):
     """Change instances.json with change(config), safely if two actions run at once."""
-    path = workspace / 'dashboard' / 'instances.json'
+    path = state_dir(workspace) / 'instances.json'
     load_config(workspace)  # creates it the first time
     with open(path.with_suffix('.lock'), 'w') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
@@ -700,11 +777,42 @@ def check_new_versions(workspace):
     return new
 
 
+def newer_saas(config, version):
+    """The newest saas version on the list (not archived) that is newer than version, if any."""
+    if not saas_key(version):
+        return None
+    newer = [v['version'] for v in config['versions']
+             if saas_key(v['version']) and saas_key(v['version']) > saas_key(version) and not v.get('archived')]
+    return max(newer, key=saas_key, default=None)
+
+
+def move_to_newer(workspace, version):
+    """Install the newer saas version (same apps, same demo data setting), start it if the old one
+    ran, and hide the old one. Data can't move between versions: the old database stays as it is."""
+    config = load_config(workspace)
+    old = find(workspace, config, version)
+    old.check_active()
+    newer = newer_saas(config, version)
+    if newer is None:
+        raise Stop(f'No saas version newer than {version} is on the dashboard.')
+    new = find(workspace, config, newer)
+    if new.hidden:
+        new.show()
+    new.check_active()
+    was_running = bool(old.pid())
+    if not new.is_installed():
+        new.install(old.apps, old.demo)
+    old.hide()
+    if was_running:
+        new.start()
+    return {'from': version, 'to': newer, 'status': new.status()}
+
+
 # --- quick tests ---
 
 def lock(workspace, name):
     """An exclusive lock, held until the returned file is closed (use it in a with block)."""
-    path = workspace / 'dashboard' / 'run' / f'{name}.lock'
+    path = state_dir(workspace) / 'run' / f'{name}.lock'
     path.parent.mkdir(parents=True, exist_ok=True)
     handle = open(path, 'w')
     fcntl.flock(handle, fcntl.LOCK_EX)
@@ -844,9 +952,11 @@ def addresses_enabled():
 
 
 def caddy_sites(config):
-    """Caddy's list of addresses: the dashboard, then every version that isn't archived."""
+    """Caddy's list of addresses: the dashboard, the versions that aren't archived or hidden, and
+    the quick tests."""
     sites = [('odoo', config['dashboard_port'])]
-    sites += [(address_name(v['version']), v['port']) for v in config['versions'] if not v.get('archived')]
+    sites += [(address_name(v['version']), v['port']) for v in config['versions']
+              if not v.get('archived') and not v.get('hidden')]
     sites += [(t['id'], t['port']) for t in config.get('tests', [])]
     blocks = [f'http://{name}.localhost {{\n\tbind 127.0.0.1 [::1]\n\treverse_proxy 127.0.0.1:{port}\n}}\n'
               for name, port in sites]
@@ -870,7 +980,7 @@ def sync_addresses(config):
 
 
 def load_config(workspace):
-    path = workspace / 'dashboard' / 'instances.json'
+    path = state_dir(workspace) / 'instances.json'
     if not path.exists():
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps({'dashboard_port': DASHBOARD_PORT, 'versions': DEFAULT_VERSIONS}, indent=2) + '\n')
@@ -908,7 +1018,8 @@ def main():
     test_stop = commands.add_parser('test-stop')
     test_stop.add_argument('id')
     for name in ('install', 'start', 'stop', 'update', 'apps', 'reset', 'snapshots', 'snapshot', 'restore',
-                 'delete-snapshot', 'add', 'archive', 'unarchive', 'test', 'template'):
+                 'delete-snapshot', 'add', 'archive', 'unarchive', 'hide', 'show', 'move-to-newer', 'test',
+                 'template'):
         command = commands.add_parser(name)
         command.add_argument('version')
         if name == 'install':
@@ -922,6 +1033,9 @@ def main():
             command.add_argument('--apps', default='', help='extra apps for this test only')
         elif name == 'reset':
             command.add_argument('--no-apps', action='store_true', help="don't install the saved apps again")
+            demo = command.add_mutually_exclusive_group()
+            demo.add_argument('--no-demo', dest='demo', action='store_false', default=None)
+            demo.add_argument('--demo', dest='demo', action='store_true')
         elif name == 'snapshot':
             command.add_argument('--label', default='')
         elif name in ('restore', 'delete-snapshot'):
@@ -969,7 +1083,9 @@ def main():
             names = [a for a in args.install.split(',') if a]
             result = instance.install_apps(names) if names else instance.list_apps()
         elif args.command == 'reset':
-            result = instance.reset(keep_apps=not args.no_apps)
+            result = instance.reset(keep_apps=not args.no_apps, demo=args.demo)
+        elif args.command == 'move-to-newer':
+            result = move_to_newer(workspace, args.version)
         elif args.command == 'snapshots':
             result = instance.snapshots()
         elif args.command == 'snapshot':

@@ -52,7 +52,16 @@ const check = (name, ok) => { results.push(ok); console.log(`${ok ? 'PASS' : 'FA
 
   // Reset: the dialog asks first; Cancel changes nothing.
   await card.getByRole('button', { name: 'Reset' }).click();
-  check('Reset asks first', await page.getByRole('button', { name: `Reset ${version}` }).isVisible());
+  check('Reset asks first', await page.getByRole('button', { name: `Reset ${version}`, exact: true }).isVisible());
+  check('the Reset dialog shows no stray text', !(await page.locator('dialog').textContent()).includes('null'));
+  await page.getByRole('button', { name: `More ways to reset ${version}` }).click();
+  check('Reset ▾ offers Reset without demo data',
+    await page.getByRole('menuitem', { name: 'Reset without demo data' }).isVisible());
+  await page.getByRole('button', { name: 'Cancel' }).click();
+
+  // Hide: the dialog asks first; Cancel changes nothing.
+  await card.getByRole('button', { name: 'Hide' }).click();
+  check('Hide asks first', await page.getByRole('dialog').getByRole('button', { name: 'Hide' }).isVisible());
   await page.getByRole('button', { name: 'Cancel' }).click();
   check(`${version} still runs after Cancel`, await card.getByText('Running').isVisible());
 
