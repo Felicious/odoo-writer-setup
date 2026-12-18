@@ -1,11 +1,11 @@
 # Odoo dashboard scripts
 
 These scripts run several Odoo versions on your laptop, each at a fixed port. The dashboard
-page (in progress) and Claude both use them, so they always act the same way.
+page and Claude both use them, so they always act the same way.
 
 | Address | Port | Version |
 | --- | --- | --- |
-| http://odoo.localhost | 8060 | the dashboard (in progress) |
+| http://odoo.localhost | 8060 | the dashboard |
 | http://odoo20.localhost | 8061 | 20.0 |
 | http://master.localhost | 8062 | master (archived at the start) |
 | http://odoo19.localhost | 8063 | 19.0 |
@@ -19,7 +19,19 @@ only one version at a time keeps you logged in.
 The list is in `~/Documents/odoo/dashboard/instances.json`. It's created with these defaults
 the first time you run `instances.py`.
 
-## Use
+## Dashboard
+
+```bash
+python3 ~/Documents/odoo/odoo-writer-setup/scripts/odoo-dashboard/dashboard.py
+```
+
+Then open http://odoo.localhost. Each version has **Start**, **Stop** and **Open**. Keep the
+terminal open while you use it, and press `Ctrl+C` to close the dashboard. Odoo versions that are
+running keep running.
+
+The dashboard only answers on this laptop, and only its own page can start or stop a version.
+
+## Command line
 
 ```bash
 cd ~/Documents/odoo/odoo-writer-setup/scripts/odoo-dashboard
@@ -55,6 +67,7 @@ to install apps, or `--no-demo` to skip demo data.
 ```bash
 python3 test/odoo-dashboard/test_instances.py
 python3 test/odoo-dashboard/test_odoo_versions.py
+python3 test/odoo-dashboard/test_dashboard.py
 ```
 
 They use a fake Odoo and a fake PostgreSQL, so they need no network and run in seconds.

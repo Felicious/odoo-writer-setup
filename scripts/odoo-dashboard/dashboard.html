@@ -1,0 +1,145 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Odoo dashboard</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: #f7f7f8; --card: #fff; --text: #1f2328; --muted: #656d76; --line: #d8dee4;
+    --accent: #714b67; --accent-text: #fff; --ok: #1a7f37; --warn: #9a6700; --bad: #cf222e;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #16171a; --card: #1f2125; --text: #e6e8eb; --muted: #9198a1; --line: #33363c;
+      --accent: #c29bbb; --accent-text: #16171a; --ok: #3fb950; --warn: #d29922; --bad: #f85149;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 15px/1.5 system-ui, sans-serif; background: var(--bg); color: var(--text); }
+  main { max-width: 760px; margin: 0 auto; padding: 32px 20px; }
+  h1 { font-size: 22px; margin: 0 0 4px; }
+  .intro { color: var(--muted); margin: 0 0 24px; }
+  .version { display: grid; grid-template-columns: 1fr auto; gap: 4px 16px; align-items: center;
+             background: var(--card); border: 1px solid var(--line); border-radius: 8px;
+             padding: 14px 16px; margin-bottom: 10px; }
+  .name { font-weight: 600; font-size: 17px; }
+  .state { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); font-size: 14px; }
+  .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--muted); }
+  .running .dot { background: var(--ok); }
+  .starting .dot, .busy .dot { background: var(--warn); }
+  .address { grid-column: 1; font-size: 14px; }
+  .address { color: var(--muted); }
+  .address a { color: var(--accent); }
+  .actions { grid-column: 2; grid-row: 1 / span 2; display: flex; gap: 8px; }
+  button, .open { font: inherit; font-size: 14px; padding: 6px 14px; border-radius: 6px; cursor: pointer;
+                  border: 1px solid var(--line); background: var(--card); color: var(--text); text-decoration: none; }
+  .open { background: var(--accent); border-color: var(--accent); color: var(--accent-text); }
+  button:disabled { opacity: .5; cursor: default; }
+  button:focus-visible, .open:focus-visible, a:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .error { grid-column: 1 / -1; color: var(--bad); font-size: 14px; margin: 4px 0 0; }
+  .note { grid-column: 1 / -1; color: var(--muted); font-size: 13px; margin: 0; }
+  code { font-size: 13px; }
+  #problem { color: var(--bad); }
+  @media (max-width: 520px) {
+    .version { grid-template-columns: 1fr; }
+    .actions { grid-column: 1; grid-row: auto; }
+  }
+</style>
+</head>
+<body>
+<main>
+  <h1>Odoo dashboard</h1>
+  <p class="intro">Start a version, then open it. Each version keeps its own database and its own login.</p>
+  <p id="problem" role="alert" hidden></p>
+  <div id="versions" aria-live="polite"><p class="intro">Loading…</p></div>
+</main>
+<script>
+const LABELS = {
+  running: 'Running', starting: 'Starting…', stopped: 'Stopped',
+  'not installed': 'Not installed', archived: 'Archived',
+  start: 'Starting…', stop: 'Stopping…',
+};
+const list = document.getElementById('versions');
+const problem = document.getElementById('problem');
+
+function el(tag, attrs = {}, ...children) {
+  const node = document.createElement(tag);
+  for (const [key, value] of Object.entries(attrs)) {
+    if (key === 'class') node.className = value;
+    else if (key.startsWith('on')) node.addEventListener(key.slice(2), value);
+    else node.setAttribute(key, value);
+  }
+  node.append(...children);
+  return node;
+}
+
+function showProblem(message) {
+  problem.textContent = message || '';
+  problem.hidden = !message;
+}
+
+async function act(action, version) {
+  const response = await fetch(`/api/${action}/${encodeURIComponent(version)}`, {
+    method: 'POST', headers: { 'X-Odoo-Dashboard': '1' },
+  });
+  if (!response.ok) {
+    showProblem((await response.json()).error);
+  }
+  refresh();
+}
+
+function row(v) {
+  const state = v.busy || v.state;
+  const actions = el('div', { class: 'actions' });
+  if (v.state === 'running' && !v.busy) {
+    actions.append(el('a', { class: 'open', href: v.url, target: '_blank', rel: 'noopener' }, 'Open'));
+  }
+  if (v.state === 'stopped') {
+    const start = el('button', { onclick: () => act('start', v.version) }, 'Start');
+    start.disabled = Boolean(v.busy);
+    actions.append(start);
+  } else if (v.state === 'running' || v.state === 'starting') {
+    const stop = el('button', { onclick: () => act('stop', v.version) }, 'Stop');
+    stop.disabled = Boolean(v.busy);
+    actions.append(stop);
+  }
+  const card = el('section', { class: `version ${v.busy ? 'busy' : v.state}`, 'aria-label': `Odoo ${v.version}` },
+    el('div', {},
+      el('span', { class: 'name' }, v.version), ' ',
+      el('span', { class: 'state' }, el('span', { class: 'dot', 'aria-hidden': 'true' }), LABELS[state] || state)),
+    el('div', { class: 'address' }, v.state === 'running'
+      ? el('a', { href: v.url, target: '_blank', rel: 'noopener' }, v.url.replace('http://', ''))
+      : v.url.replace('http://', '')),
+    actions);
+  if (v.state === 'not installed') {
+    card.append(el('p', { class: 'note' }, 'Install it once from a terminal: ',
+      el('code', {}, `python3 instances.py install ${v.version}`)));
+  }
+  if (v.error) {
+    card.append(el('p', { class: 'error' }, v.error, ' Details in ', el('code', {}, v.log), '.'));
+  }
+  return card;
+}
+
+async function refresh() {
+  try {
+    const response = await fetch('/api/status');
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.error);
+    if (problem.dataset.offline) { showProblem(''); delete problem.dataset.offline; }
+    list.replaceChildren(...data.versions.filter(v => v.state !== 'archived').map(row));
+  } catch (error) {
+    problem.dataset.offline = '1';
+    showProblem(error instanceof TypeError
+      ? 'The dashboard server is not running. Start it with: python3 dashboard.py'
+      : error.message);
+  }
+}
+
+refresh();
+setInterval(refresh, 3000);
+</script>
+</body>
+</html>

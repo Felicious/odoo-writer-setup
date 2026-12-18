@@ -68,6 +68,22 @@ def psql(db, sql):
     return proc.stdout.strip()
 
 
+def alive(pid):
+    """True if the process runs. A finished child of this process (a zombie) is collected and counts
+    as stopped: the dashboard is a long-running parent of the Odoo processes it starts."""
+    try:
+        state = Path(f'/proc/{pid}/stat').read_text().rsplit(')', 1)[1].split()[0]
+    except (OSError, IndexError):
+        return False
+    if state == 'Z':
+        try:
+            os.waitpid(pid, os.WNOHANG)
+        except ChildProcessError:
+            pass
+        return False
+    return True
+
+
 def port_in_use(port):
     with socket.socket() as s:
         s.settimeout(0.5)
@@ -118,10 +134,15 @@ class Instance:
             args = Path(f'/proc/{pid}/cmdline').read_bytes().split(b'\0')
         except (OSError, ValueError):
             return None
+        if not alive(pid):
+            return None
         wanted = [b'-d', self.database.encode()]
         if any(a.endswith(b'odoo-bin') for a in args) and any(args[i:i + 2] == wanted for i in range(len(args))):
             return pid
         return None
+
+    def status_url(self):
+        return f'http://{self.name}.localhost' if addresses_enabled() else f'http://127.0.0.1:{self.port}'
 
     def status(self):
         if self.archived:
@@ -132,9 +153,8 @@ class Instance:
             state = 'not installed'
         else:
             state = 'stopped'
-        url = f'http://{self.name}.localhost' if addresses_enabled() else f'http://127.0.0.1:{self.port}'
         return {'version': self.version, 'name': self.name, 'port': self.port,
-                'url': url, 'address': f'{self.name}.localhost',
+                'url': self.status_url(), 'address': f'{self.name}.localhost',
                 'database': self.database, 'state': state, 'log': str(self.log_file)}
 
     # --- running Odoo ---
@@ -231,9 +251,9 @@ class Instance:
             except ProcessLookupError:
                 break
             deadline = time.monotonic() + wait
-            while time.monotonic() < deadline and self.pid() == pid and Path(f'/proc/{pid}').exists():
+            while time.monotonic() < deadline and alive(pid):
                 time.sleep(0.5)
-            if not Path(f'/proc/{pid}').exists():
+            if not alive(pid):
                 break
         self.pid_file.unlink(missing_ok=True)
         return {**self.status(), 'stopped': True}

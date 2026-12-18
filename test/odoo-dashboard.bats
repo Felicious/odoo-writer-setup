@@ -15,3 +15,8 @@ setup() {
     run python3 "$PROJECT_ROOT/test/odoo-dashboard/test_instances.py"
     assert_success
 }
+
+@test "dashboard.py tests pass" {
+    run python3 "$PROJECT_ROOT/test/odoo-dashboard/test_dashboard.py"
+    assert_success
+}
