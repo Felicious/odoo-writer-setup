@@ -522,7 +522,8 @@ function showTests(data) {
   askApps.hidden = data.test_apps !== null;
   const apps = data.test_apps || [];
   document.getElementById('test-apps').replaceChildren(
-    data.test_apps === null ? 'No apps chosen yet. ' : `Apps in the templates: ${apps.length ? apps.join(', ') : 'none'}. `,
+    el('strong', {}, 'Default installed apps & demo data: '),
+    data.test_apps === null ? 'none chosen yet. ' : `${apps.length ? apps.join(', ') : 'none'}. `,
     el('button', { type: 'button', class: 'linkish', onclick: () => testAppsDialog(apps) },
       data.test_apps === null ? 'Choose apps' : 'Change'));
   const tests = data.tests || [];

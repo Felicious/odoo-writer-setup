@@ -121,6 +121,17 @@ RESERVED_PORTS = range(8069, 8080)  # /start-odoo: 8069, and the next ones for i
 TEST_PORTS = range(8100, 8200)
 TEST_ID = re.compile(r'^[a-z0-9-]+-test\d+$')
 MAX_TEST_APPS = 5
+# The quick test checklist leaves out connectors and modules a writer doesn't test with, and gives some apps a
+# clearer name. "Appraisals - Skills" sorts right after "Appraisals", so it shows under it in the checklist.
+TEST_APP_HIDDEN = {'obox'}
+TEST_APP_HIDDEN_PREFIXES = ('delivery_',)  # shipping connectors: DHL, FedEx, UPS...
+TEST_APP_HIDDEN_SUFFIXES = (' Connector',)  # shopping connectors: Amazon, eBay, Lazada, Shopee, TikTok Shop...
+TEST_APP_TITLES = {
+    'hr_referral': 'Referral',
+    'iot': 'IoT',
+    'hr_skills': 'Appraisals - Skills',
+    'pos_restaurant': 'Point of Sale - Restaurant',
+}
 NEED_TEST_APPS = ('Quick tests need the apps the writer tests with most (2 to 5, such as sale,mrp). '
                   'Ask them, then run: instances.py test-apps <apps>. They can also choose them on the '
                   'dashboard, http://odoo.localhost.')
@@ -829,6 +840,15 @@ def check_test_apps(apps):
     if len(apps) > MAX_TEST_APPS:
         raise Stop(f'Choose at most {MAX_TEST_APPS} apps: each one makes quick tests slower.')
     return apps
+
+
+def test_app_choices(apps):
+    """The apps a writer can choose for quick tests, from list_apps(): without connectors, with clearer names."""
+    choices = [{**app, 'title': TEST_APP_TITLES.get(app['name'], app['title'])} for app in apps
+               if app['name'] not in TEST_APP_HIDDEN
+               and not app['name'].startswith(TEST_APP_HIDDEN_PREFIXES)
+               and not app['title'].endswith(TEST_APP_HIDDEN_SUFFIXES)]
+    return sorted(choices, key=lambda app: app['title'].casefold())
 
 
 def set_test_apps(workspace, apps):

@@ -91,7 +91,7 @@ the copy at its own address, such as http://odoo20-test1.localhost, in about 2 s
 changes your databases. When the check is done, Claude stops it, which deletes the copy.
 
 - The dashboard asks which apps you test with most, the first time. Change them under **Quick
-  tests**, which rebuilds the templates.
+  tests**, next to **Default installed apps & demo data**, which rebuilds the templates.
 - A template is built the first time a version is tested, and again after it's updated or its
   apps change. That takes about a minute.
 - Running quick tests are listed under **Quick tests**, with **Open** and **Stop and delete**.

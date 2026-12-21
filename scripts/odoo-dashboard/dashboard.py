@@ -214,7 +214,7 @@ class Dashboard:
         for entry in self.config()['versions']:
             inst = instances.Instance(self.workspace, entry)
             if not entry.get('archived') and self.is_installed(inst):
-                return inst.list_apps()
+                return instances.test_app_choices(inst.list_apps())
         raise Stop('Install a version first.')
 
     def instance(self, version):
