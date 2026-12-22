@@ -214,7 +214,7 @@ class Dashboard:
         for entry in self.config()['versions']:
             inst = instances.Instance(self.workspace, entry)
             if not entry.get('archived') and self.is_installed(inst):
-                return instances.test_app_choices(inst.list_apps())
+                return instances.shown_apps(inst.list_apps())
         raise Stop('Install a version first.')
 
     def instance(self, version):
@@ -300,7 +300,7 @@ def make_handler(dashboard, port):
                 _, _, what, version = self.path.split('/', 3)
                 try:
                     inst = dashboard.instance(version)
-                    result = inst.list_apps() if what == 'apps' else inst.snapshots()
+                    result = instances.shown_apps(inst.list_apps()) if what == 'apps' else inst.snapshots()
                     self.send_json(HTTPStatus.OK, result)
                 except Stop as error:
                     self.send_json(HTTPStatus.CONFLICT, {'error': str(error)})

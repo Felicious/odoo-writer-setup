@@ -121,12 +121,13 @@ RESERVED_PORTS = range(8069, 8080)  # /start-odoo: 8069, and the next ones for i
 TEST_PORTS = range(8100, 8200)
 TEST_ID = re.compile(r'^[a-z0-9-]+-test\d+$')
 MAX_TEST_APPS = 5
-# The quick test checklist leaves out connectors and modules a writer doesn't test with, and gives some apps a
-# clearer name. "Appraisals - Skills" sorts right after "Appraisals", so it shows under it in the checklist.
-TEST_APP_HIDDEN = {'obox'}
-TEST_APP_HIDDEN_PREFIXES = ('delivery_',)  # shipping connectors: DHL, FedEx, UPS...
-TEST_APP_HIDDEN_SUFFIXES = (' Connector',)  # shopping connectors: Amazon, eBay, Lazada, Shopee, TikTok Shop...
-TEST_APP_TITLES = {
+# The dashboard's app checklists (a version's Apps, and the quick test apps) leave out connectors and modules a
+# writer doesn't test with, and give some apps a clearer name. "Appraisals - Skills" sorts right after
+# "Appraisals", so it shows under it.
+APP_HIDDEN = {'obox'}
+APP_HIDDEN_PREFIXES = ('delivery_',)  # shipping connectors: DHL, FedEx, UPS...
+APP_HIDDEN_SUFFIXES = (' Connector',)  # shopping connectors: Amazon, eBay, Lazada, Shopee, TikTok Shop...
+APP_TITLES = {
     'hr_referral': 'Referral',
     'iot': 'IoT',
     'hr_skills': 'Appraisals - Skills',
@@ -842,12 +843,13 @@ def check_test_apps(apps):
     return apps
 
 
-def test_app_choices(apps):
-    """The apps a writer can choose for quick tests, from list_apps(): without connectors, with clearer names."""
-    choices = [{**app, 'title': TEST_APP_TITLES.get(app['name'], app['title'])} for app in apps
-               if app['name'] not in TEST_APP_HIDDEN
-               and not app['name'].startswith(TEST_APP_HIDDEN_PREFIXES)
-               and not app['title'].endswith(TEST_APP_HIDDEN_SUFFIXES)]
+def shown_apps(apps):
+    """The apps of list_apps() that the dashboard shows: without connectors, with clearer names. A hidden app
+    that is installed still shows, so the writer can see it."""
+    choices = [{**app, 'title': APP_TITLES.get(app['name'], app['title'])} for app in apps
+               if app['installed'] or (app['name'] not in APP_HIDDEN
+                                       and not app['name'].startswith(APP_HIDDEN_PREFIXES)
+                                       and not app['title'].endswith(APP_HIDDEN_SUFFIXES))]
     return sorted(choices, key=lambda app: app['title'].casefold())
 
 

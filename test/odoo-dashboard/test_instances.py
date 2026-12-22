@@ -201,7 +201,7 @@ class InstancesTest(unittest.TestCase):
         inst.install_apps(['mrp'])
         self.assertEqual(self.instance().apps, ['sale', 'mrp'])
 
-    def test_test_app_choices(self):
+    def test_shown_apps(self):
         apps = [{'name': name, 'title': title, 'installed': False} for name, title in [
             ('sale_amazon', 'Amazon Connector'), ('hr_appraisal', 'Appraisals'), ('approvals', 'Approvals'),
             ('delivery_dhl_rest', 'DHL Express Shipping'), ('hr_referral', 'Employee Referral'),
@@ -209,9 +209,11 @@ class InstancesTest(unittest.TestCase):
             ('point_of_sale', 'Point of Sale'), ('mrp_plm', 'Product Lifecycle Management (PLM)'),
             ('pos_restaurant', 'Restaurant'), ('hr_skills', 'Skills Management'),
             ('sale_tiktok', 'TikTok Shop Connector'), ('website_sale', 'eCommerce')]]
-        self.assertEqual([app['title'] for app in instances.test_app_choices(apps)],
+        self.assertEqual([app['title'] for app in instances.shown_apps(apps)],
                          ['Appraisals', 'Appraisals - Skills', 'Approvals', 'eCommerce', 'IoT', 'Point of Sale',
                           'Point of Sale - Restaurant', 'Product Lifecycle Management (PLM)', 'Referral'])
+        apps[0]['installed'] = True  # an installed connector still shows
+        self.assertIn('Amazon Connector', [app['title'] for app in instances.shown_apps(apps)])
 
     def test_apps_restart_a_running_version(self):
         inst = self.installed()
