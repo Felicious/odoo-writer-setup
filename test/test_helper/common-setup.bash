@@ -4,6 +4,9 @@
 PROJECT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 export PROJECT_ROOT
 
+# Never install or restart the real Odoo dashboard service from a test.
+export SKIP_DASHBOARD_SERVICE=1
+
 load "${PROJECT_ROOT}/test/test_helper/bats-support/load"
 load "${PROJECT_ROOT}/test/test_helper/bats-assert/load"
 

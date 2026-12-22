@@ -29,11 +29,14 @@ sudo apt-get install -y postgresql libpq-dev libldap2-dev libsasl2-dev
 Give your user account permission to create databases:
 
 ```bash
-sudo -u postgres createuser --superuser "$USER"
+sudo -u postgres createuser --createdb "$USER"
 ```
 
 > [!TIP]
 > If you see `role "<your-name>" already exists`, this step was already done. Continue to the next step.
+
+> [!IMPORTANT]
+> Don't give your account superuser rights (`--superuser`). Odoo saas-20.1 and later refuse to start with a superuser account. If you followed an older version of this guide, see [Odoo cannot run with superuser role](#odoo-cannot-run-with-superuser-role).
 
 ### 2. Download the Odoo code
 
@@ -121,8 +124,10 @@ The terminal shows the command prompt again when Odoo has stopped. Your database
 > If you closed that terminal or can't find it, stop Odoo from any terminal with:
 >
 > ```bash
-> pkill -f odoo-bin
+> pkill -f "odoo-bin -d odoo20 "
 > ```
+>
+> This stops only the Odoo that uses the `odoo20` database. Don't run `pkill -f odoo-bin`: it stops every copy of Odoo on your laptop, including ones that Claude started for other tasks.
 
 ## Load demo data
 
@@ -165,6 +170,18 @@ PostgreSQL isn't running. Start it, then start Odoo again:
 sudo systemctl start postgresql
 ```
 
+### `Odoo cannot run with superuser role`
+
+Your PostgreSQL account has superuser rights, and Odoo saas-20.1 and later refuse to start with them. Older versions of this guide gave every account these rights.
+
+Remove them, but keep the right to create databases:
+
+```bash
+sudo -u postgres psql -d postgres -c "ALTER ROLE \"$USER\" WITH NOSUPERUSER CREATEDB"
+```
+
+Then start Odoo again. Your databases and their data are kept, and older versions such as 20.0 keep working.
+
 ### `git pull` fails
 
 - **`Your local changes ... would be overwritten`:** a file in the Odoo code was changed on your laptop. To discard that change and get the official code back, run `git -C <repo> reset --hard @{u}`. Replace `<repo>` with `~/Documents/odoo/odoo` or `~/Documents/odoo/enterprise`. This permanently discards your changes to that repository.
@@ -173,7 +190,7 @@ sudo systemctl start postgresql
 
 ### `Address already in use`
 
-Another copy of Odoo is already running. Find its terminal and press **Ctrl+C**, or run `pkill -f odoo-bin`.
+Another copy of Odoo is already running. Find its terminal and press **Ctrl+C**, or [stop it from any terminal](#stop-odoo).
 
 To run two versions at the same time on purpose, give the second one a different port by adding `--http-port=8070` to its command. Then open it at http://localhost:8070.
 

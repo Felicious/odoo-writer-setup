@@ -1,0 +1,5 @@
+__pycache__/
+*.pyc
+
+# The Odoo dashboard's settings, logs and run files (scripts/odoo-dashboard)
+.odoo-dashboard/

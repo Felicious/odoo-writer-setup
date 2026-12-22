@@ -95,6 +95,87 @@ install_apt_packages() {
     echo "${GREEN}System packages installed${RST}"
 }
 
+# Caddy forwards http://odoo20.localhost and the other dashboard addresses to their Odoo ports.
+# Its main config imports a file that belongs to the user, so the dashboard can change the
+# addresses without sudo (scripts/odoo-dashboard/instances.py writes it).
+CADDY_MAIN="${CADDY_MAIN:-/etc/caddy/Caddyfile}"
+CADDY_ODOO="${CADDY_ODOO:-/etc/caddy/odoo-dashboard.caddy}"
+
+odoo_caddyfile() {
+    printf '# Written by odoo-writer-setup/setup.sh: Odoo dashboard addresses.\n'
+    printf '# The addresses themselves are in %s.\n\n' "$CADDY_ODOO"
+    printf 'import %s\n' "$CADDY_ODOO"
+}
+
+# Replace the main Caddyfile only if it is Ubuntu's default welcome page or ours.
+caddyfile_is_replaceable() {
+    [ ! -s "$CADDY_MAIN" ] || grep -qF "/usr/share/caddy" "$CADDY_MAIN" || grep -qF "odoo-writer-setup" "$CADDY_MAIN"
+}
+
+setup_odoo_addresses() {
+    echo "${MAUVE}${BOLD}Setting up the Odoo addresses (odoo20.localhost and others)...${RST}"
+    sudo apt-get install -y --no-install-recommends caddy
+    # Caddy refuses to import an empty file, so the file starts with a comment.
+    if [ ! -s "$CADDY_ODOO" ]; then
+        local placeholder
+        placeholder="$(mktemp)"
+        printf '# No Odoo addresses yet. scripts/odoo-dashboard/instances.py writes them here.\n' > "$placeholder"
+        sudo install -o "$USER" -m 644 "$placeholder" "$CADDY_ODOO"
+        rm -f "$placeholder"
+    fi
+    if caddyfile_is_replaceable; then
+        odoo_caddyfile | sudo tee "$CADDY_MAIN" > /dev/null
+    elif ! grep -qF "import $CADDY_ODOO" "$CADDY_MAIN"; then
+        echo "${PEACH}$CADDY_MAIN has your own settings. Add this line to it: import $CADDY_ODOO${RST}"
+    fi
+    sudo systemctl enable --now caddy
+    sudo systemctl reload caddy
+    echo "${GREEN}Odoo addresses ready${RST}"
+}
+
+# The Odoo dashboard (http://odoo.localhost) runs as a systemd user service: it starts when you
+# log in and restarts if it fails. KillMode=process: stopping or restarting the dashboard leaves
+# the Odoo versions it started running.
+DASHBOARD_SERVICE_DIR="${DASHBOARD_SERVICE_DIR:-$HOME/.config/systemd/user}"
+
+dashboard_service_unit() {
+    cat <<EOF
+# Written by odoo-writer-setup/setup.sh. Run setup.sh again to update it.
+[Unit]
+Description=Odoo dashboard (http://odoo.localhost)
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 -I $SCRIPT_DIR/scripts/odoo-dashboard/dashboard.py
+WorkingDirectory=%h
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+Restart=on-failure
+RestartSec=5
+KillMode=process
+
+[Install]
+WantedBy=default.target
+EOF
+}
+
+install_dashboard_service() {
+    if [ "${SKIP_DASHBOARD_SERVICE:-0}" = "1" ]; then
+        echo "${SUBTEXT}Skipping the Odoo dashboard service${RST}"
+        return 0
+    fi
+    if ! command -v systemctl &> /dev/null || ! systemctl --user show-environment &> /dev/null; then
+        echo "${PEACH}No systemd user session: start the Odoo dashboard by hand with python3 $SCRIPT_DIR/scripts/odoo-dashboard/dashboard.py${RST}"
+        return 0
+    fi
+    mkdir -p "$DASHBOARD_SERVICE_DIR"
+    dashboard_service_unit > "$DASHBOARD_SERVICE_DIR/odoo-dashboard.service"
+    systemctl --user daemon-reload
+    systemctl --user enable --quiet odoo-dashboard.service
+    # Restart, so that a git pull takes effect. Running Odoo versions keep running.
+    systemctl --user restart odoo-dashboard.service
+    echo "${GREEN}Odoo dashboard running at http://odoo.localhost${RST}"
+}
+
 install_uv() {
     if command -v uv &> /dev/null; then
         echo "${GREEN}uv already installed${RST}"
@@ -244,7 +325,7 @@ verify_installation() {
     echo "${MAUVE}${BOLD}Verification${RST}"
     local ok=true
 
-    for tool in git make uv vale pngquant identify optimize-images starship; do
+    for tool in git make uv vale pngquant identify optimize-images starship caddy; do
         if command -v "$tool" &> /dev/null; then
             echo "${GREEN}  $tool found${RST}"
         else
@@ -316,6 +397,7 @@ main() {
 
     if [ "$skip_apt" = false ]; then
         install_apt_packages
+        setup_odoo_addresses
     else
         echo "${SUBTEXT}Skipping apt packages (--skip-apt)${RST}"
     fi
@@ -333,6 +415,7 @@ main() {
     clone_or_update_repos
     install_hook
     install_optimize_images_script
+    install_dashboard_service
     verify_installation
 }
 
