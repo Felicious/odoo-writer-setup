@@ -125,37 +125,42 @@ teardown() {
     assert_output --partial "All checks passed"
 }
 
-@test "blocks commit when vale finds issues" {
-    if ! command -v vale &> /dev/null; then
-        skip "vale not in PATH"
-    fi
+@test "shows vale issues without blocking the commit" {
+    # Fake vale that always reports an error
+    mkdir -p "$TEST_TEMP_DIR/bin"
+    printf '#!/bin/bash\necho "fake vale error"\nexit 1\n' > "$TEST_TEMP_DIR/bin/vale"
+    chmod +x "$TEST_TEMP_DIR/bin/vale"
+    PATH="$TEST_TEMP_DIR/bin:$PATH"
 
-    # Use the real odoo-vale-linter config if available, otherwise skip
-    if [ -d "$HOME/Documents/odoo/odoo-vale-linter/.git" ]; then
-        VALE_REPO="$HOME/Documents/odoo/odoo-vale-linter"
-        export VALE_REPO
-    fi
-
-    # Create a .rst with content likely to trigger vale errors
-    # Using non-standard heading, very long line, etc.
-    cat > "$REPO_DIR/bad.rst" <<'EOF'
-test
-====
-
-We will be discussing the the fact that this sentence has a repeated word and also this is extremely long sentence that goes on and on and on and the the quick brown fox jumped over the lazy dog while the the cat sat on the mat.
-EOF
+    printf 'Test\n====\n\nA paragraph.\n' > "$REPO_DIR/bad.rst"
     git -C "$REPO_DIR" add bad.rst
 
-    run git -C "$REPO_DIR" hook run pre-commit
-    # If vale passes (no matching rules), the test is inconclusive — skip
-    if [ "$status" -eq 0 ]; then
-        skip "vale did not flag any issues with test content (no matching rules configured)"
-    fi
-    assert_failure
-    assert_output --partial "Commit blocked"
+    run git -C "$REPO_DIR" commit -m "add bad.rst"
+    assert_success
+    assert_output --partial "fake vale error"
+    assert_output --partial "Vale found issues"
+    assert_output --partial "Issues found (see above)"
+    refute_output --partial "All checks passed"
 }
 
-@test "validates PNG width and blocks commit" {
+@test "shows sphinx issues without blocking the commit" {
+    # Fake uv that always reports an error
+    mkdir -p "$TEST_TEMP_DIR/bin" "$REPO_DIR/tests"
+    printf '#!/bin/bash\necho "fake sphinx error"\nexit 1\n' > "$TEST_TEMP_DIR/bin/uv"
+    chmod +x "$TEST_TEMP_DIR/bin/uv"
+    PATH="$TEST_TEMP_DIR/bin:$PATH"
+    echo "# sphinx linter" > "$REPO_DIR/tests/main.py"
+
+    printf 'Test\n====\n\nA paragraph.\n' > "$REPO_DIR/bad.rst"
+    git -C "$REPO_DIR" add bad.rst
+
+    run git -C "$REPO_DIR" commit -m "add bad.rst"
+    assert_success
+    assert_output --partial "fake sphinx error"
+    assert_output --partial "Issues found (see above)"
+}
+
+@test "reports PNG width without blocking" {
     if ! command -v convert &> /dev/null; then
         skip "ImageMagick not installed"
     fi
@@ -165,13 +170,13 @@ EOF
     git -C "$REPO_DIR" add wide.png
 
     run git -C "$REPO_DIR" hook run pre-commit
-    assert_failure
+    assert_success
     assert_output --partial "Image validation failed"
     assert_output --partial "wide.png: 1000px wide"
     assert_output --partial "optimize-images"
 }
 
-@test "validates PNG color mode and blocks commit" {
+@test "reports PNG color mode without blocking" {
     if ! command -v convert &> /dev/null; then
         skip "ImageMagick not installed"
     fi
@@ -181,14 +186,14 @@ EOF
     git -C "$REPO_DIR" add rgb.png
 
     run git -C "$REPO_DIR" hook run pre-commit
-    assert_failure
+    assert_success
     assert_output --partial "Image validation failed"
     assert_output --partial "rgb.png:"
     assert_output --partial "color mode"
     assert_output --partial "optimize-images"
 }
 
-@test "blocks TrueColor 8-bit-per-channel screenshots (not caught by bit-depth alone)" {
+@test "reports TrueColor 8-bit-per-channel screenshots (not caught by bit-depth alone)" {
     if ! command -v convert &> /dev/null; then
         skip "ImageMagick not installed"
     fi
@@ -202,13 +207,13 @@ EOF
     git -C "$REPO_DIR" add truecolor.png
 
     run git -C "$REPO_DIR" hook run pre-commit
-    assert_failure
+    assert_success
     assert_output --partial "Image validation failed"
     assert_output --partial "truecolor.png:"
     assert_output --partial "color mode"
 }
 
-@test "blocks palette PNGs that exceed the docs size limit" {
+@test "reports palette PNGs that exceed the docs size limit" {
     if ! command -v convert &> /dev/null; then
         skip "ImageMagick not installed"
     fi
@@ -225,7 +230,7 @@ EOF
     git -C "$REPO_DIR" add oversized.png
 
     run git -C "$REPO_DIR" hook run pre-commit
-    assert_failure
+    assert_success
     assert_output --partial "Image validation failed"
     assert_output --partial "oversized.png:"
     assert_output --partial "KB (max 493KB)"

@@ -374,8 +374,6 @@ verify_installation() {
     echo ""
     echo "${SUBTEXT}To update:${RST}"
     echo "  cd $SCRIPT_DIR && git pull && ./setup.sh"
-    echo ""
-    echo "${SUBTEXT}To skip pre-commit checks:${RST} git commit --no-verify"
 }
 
 main() {
