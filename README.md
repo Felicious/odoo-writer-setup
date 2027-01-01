@@ -47,7 +47,7 @@ The setup script:
 4. **optimize-images** — installs the image optimization tool to `~/.local/bin` (added to PATH)
 5. **Directories** — creates `~/Documents/odoo/` workspace
 6. **Repos** — clones (or updates) the documentation and [odoo-vale-linter](https://github.com/felicious/odoo-vale-linter) repos
-7. **Pre-commit hook** — installs a git hook that validates `.rst` files and PNG images before each commit
+7. **Pre-commit hook** — installs a git hook that checks `.rst` files and PNG images on each commit and shows any issues
 
 ## Run Odoo Locally
 
@@ -55,7 +55,7 @@ To run your own Odoo Enterprise instance at http://localhost:8069 (to check feat
 
 ## Pre-commit Hook
 
-Once installed, the hook runs automatically on `git commit` inside the documentation repo. It validates both `.rst` files and PNG images.
+Once installed, the hook runs automatically on `git commit` inside the documentation repo. It checks `.rst` files and PNG images and shows any issues it finds. It never blocks the commit.
 
 What the hook validates:
 - **Vale** — style and best-practices linting for `.rst` files
@@ -63,12 +63,6 @@ What the hook validates:
 - **PNG images** — validates width (≤768px or exactly 933px) and color depth (≤8-bit)
 
 If image validation fails, the hook will show clear instructions to run `optimize-images`.
-
-> [!TIP]
-> To skip checks for a specific commit, use:
-> ```bash
-> git commit --no-verify
-> ```
 
 ## Image Optimization
 
@@ -93,7 +87,7 @@ optimize-images -y
 ### Image Requirements
 
 > [!NOTE]
-> Documentation images must meet these requirements (enforced by pre-commit hook):
+> Documentation images must meet these requirements (checked by the pre-commit hook):
 > - **Width**: ≤768px OR exactly 933px
 > - **Color depth**: ≤8-bit (256 colors)
 >

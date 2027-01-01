@@ -40,7 +40,7 @@ bash -n setup.sh                         # Syntax check
 
 - **setup.sh**: Main orchestration script that installs dependencies, clones repos, and configures hooks. Uses modular functions that can be skipped via flags.
 
-- **hooks/pre-commit**: Git hook installed in the documentation repo. Runs Vale linter and Sphinx RST validation on staged `.rst` files before commits.
+- **hooks/pre-commit**: Git hook installed in the documentation repo. Runs Vale linter and Sphinx RST validation on staged `.rst` files, and checks staged PNG images. Reports issues without blocking the commit.
 
 ### Test Framework
 

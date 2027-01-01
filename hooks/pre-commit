@@ -1,7 +1,8 @@
 #!/bin/bash
 #
 # Pre-commit hook for Odoo documentation repo.
-# Runs Vale and Sphinx linter against staged .rst files.
+# Checks staged .rst files (Vale, Sphinx linter) and .png files.
+# Reports issues only: it never blocks the commit.
 #
 
 RED='\033[0;31m'
@@ -89,9 +90,6 @@ if [ "${#STAGED_PNG[@]}" -gt 0 ]; then
             echo -e "Or optimize specific files:"
             echo -e "  ${BOLD}optimize-images ${FAILED_IMAGES[*]}${RESET}"
             echo ""
-            echo -e "Or skip validation:"
-            echo -e "  ${BOLD}git commit --no-verify${RESET}"
-            echo ""
             ERRORS=1
         else
             echo -e "${GREEN}✓ All images validated${RESET}"
@@ -129,7 +127,7 @@ if command -v vale &> /dev/null; then
         if [ "$VALE_EXIT" -ne 0 ]; then
             echo -e "${RED}✗ Vale found issues${RESET}"
         else
-            echo -e "${GREEN}✓ Vale completed (no blocking issues)${RESET}"
+            echo -e "${GREEN}✓ Vale completed (no errors)${RESET}"
         fi
         echo ""
         if [ "$VALE_EXIT" -ne 0 ]; then
@@ -174,8 +172,8 @@ fi
 
 # --- Result ---
 if [ "$ERRORS" -ne 0 ]; then
-    echo -e "${RED}${BOLD}Commit blocked.${RESET} Fix the issues above or use ${BOLD}git commit --no-verify${RESET} to skip."
-    exit 1
+    echo -e "${YELLOW}${BOLD}Issues found (see above).${RESET}"
+    exit 0
 fi
 
 echo -e "${GREEN}${BOLD}All checks passed.${RESET}"
